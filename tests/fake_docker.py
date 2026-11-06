@@ -52,6 +52,12 @@ def install(monkeypatch=None):
             raise LookupError("Container non trovato")
         if c["is_self"] and act != "start":
             raise PermissionError("Non posso fermare la dashboard da sé stessa")
+        if act == "remove":
+            if c["status"] == "running":
+                raise ValueError("Ferma il container prima di rimuoverlo")
+            STATE["calls"].append((name, act))
+            STATE["containers"].remove(c)
+            return name
         STATE["calls"].append((name, act))
         c["status"] = "running" if act in ("start", "restart") else "exited"
         c["exit_code"] = 0

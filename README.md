@@ -9,7 +9,7 @@ A dark, minimal web dashboard for your Raspberry Pi, in a single Docker containe
 - **Overview**: CPU total and per core, memory and swap, temperature, frequency, disk, network, disk I/O, load average. Live every 2 seconds, with sparklines.
 - **History**: 1 hour to 30 days of CPU, memory, temperature, network, I/O, load, frequency and disk, with average / min / max and CSV export. Gaps (Pi switched off) show as gaps, not as fake lines.
 - **Processes**: search, sort, group by name, details (command, user, memory, open files, listening ports), terminate / kill / pause / resume. PID 1 and the dashboard itself are protected.
-- **Docker**: every container including stopped ones, grouped by Compose project; start, stop, restart, bulk actions, details, live logs, per-container **auto-restart**, disk usage and a safe prune (never touches containers or volumes).
+- **Docker**: every container including stopped ones, grouped by Compose project; start, stop, restart, **remove** (stopped ones only, like `docker rm`), bulk actions, details, live logs, per-container **auto-restart**, disk usage and a safe prune (never touches containers or volumes).
 - **Monitor** (uptime-robot style): see [below](#monitor).
 - **Alerts**: temperature, CPU, memory, disk, under-voltage, throttling, containers that stop or become unhealthy, monitor checks that fail. In the dashboard, by Telegram and/or a generic webhook (ntfy, Discord, Slack, Home Assistant). Each alert fires only after the condition lasts, and reports when it clears.
 - **System**: model, OS, power status, fan speed (Pi 5), disks with a "full in N days" forecast, network interfaces, database backup download, reboot and shutdown (password asked again).
@@ -53,7 +53,7 @@ Or use the published image instead of building: in `docker-compose.yml` replace 
 
 With Tailscale on your phone or computer open `http://<tailscale-ip-of-the-pi>:8080` (`tailscale ip -4` on the Pi) or `http://<pi-name>:8080` with MagicDNS. From your local network just open `http://<lan-ip-of-the-pi>:8080` (for example `http://192.168.1.20:8080`, see `hostname -I`) or `http://raspberrypi.local:8080`, no Tailscale needed. Tailscale stays optional: it is what you use when you are away from home.
 
-If `DASH_PASSWORD` is empty or still an example value (`changeme`...), a random temporary password is generated and printed in the log (`docker compose logs pi-dashboard`). Set your own.
+If `DASH_PASSWORD` is empty or still an example value (`changeme`...), a random password is generated and saved in `data/.password` (readable only by root, **never written to the log**) and stays the same across restarts. Read it with `docker compose exec pi-dashboard cat /data/.password`, or better, set your own in `.env`.
 
 Update: `git pull && docker compose up -d --build`. Your data in `./data` is kept.
 
@@ -151,6 +151,10 @@ Reboot and shutdown: the container is not privileged. It asks Docker to run a sh
 
 Data (`./data/metrics.db`, SQLite in WAL mode): 10-second samples for 6 hours, 1-minute averages for 30 days, events for 30 days, settings forever, monitor results for 7 days, incidents for 90 days. About 5 MB for 30 days, few writes to the SD card. Back up by copying the file, or download it from **System**.
 
+## Security
+
+Docker socket access is root on the host. Read [SECURITY.md](SECURITY.md) before exposing anything. In short: long password, LAN and Tailscale only (or Tailscale only), never on the Internet, no plain HTTP on a network you do not trust, strict Content-Security-Policy, CSRF header on every write, password again for reboot and shutdown, login rate limit. Use `POWER_ENABLED=false` and `DOCKER_ENABLED=false` if you do not need those features.
+
 ## API
 
 All `/api/*` routes need the login cookie, except `/api/login`, `/api/health` and `/api/status`. Writes need the header `X-Requested-With: pi-dashboard`.
@@ -160,7 +164,7 @@ All `/api/*` routes need the login cookie, except `/api/login`, `/api/health` an
 | `POST /api/login`, `POST /api/logout`, `GET /api/health` | Session, health check |
 | `GET /api/live`, `GET /api/history?range=15m\|1h\|6h\|24h\|7d\|30d`, `GET /api/system` | Metrics, history, device info |
 | `GET /api/processes`, `GET /api/processes/{pid}`, `POST /api/processes/{pid}/signal` | Processes |
-| `GET /api/containers`, `POST /api/containers/{name}/{start\|stop\|restart}`, `POST /api/containers-bulk` | Containers |
+| `GET /api/containers`, `POST /api/containers/{name}/{start\|stop\|restart\|remove}`, `POST /api/containers-bulk` (start, stop, restart, remove) | Containers |
 | `PUT /api/containers/{name}/autorestart`, `GET /api/containers/{name}/details`, `GET /api/containers/{name}/logs` | Container extras |
 | `GET /api/docker/usage`, `POST /api/docker/prune` | Docker disk usage and prune |
 | `GET /api/checks`, `POST /api/checks` | List and create monitor checks |
@@ -207,6 +211,7 @@ tests/          pytest suite, fake Docker, dev server with sample data
 - **403 "access not allowed from this network".** The request comes from an address that is not in `ALLOWED_NETWORKS`. Behind a reverse proxy on another host, or on an unusual LAN range, add that address or network to `ALLOWED_NETWORKS`.
 - **"Docker not available".** Check the `/var/run/docker.sock` volume and `DOCKER_ENABLED`.
 - **Reboot or shutdown do nothing.** `SELF_IMAGE` must match the real image name (`docker images`).
+- **A container I deleted is still in the list, stopped.** The list comes straight from Docker, so it still exists there: `docker compose down` does not remove containers that are not in that compose file or belong to another project (add `--remove-orphans`). Use the **Remove** button on its card (or **Remove stopped** on its project); it removes the container like `docker rm`, never volumes or images, and also forgets its auto-restart setting.
 - **A container I stopped from the terminal keeps coming back.** It has auto-restart on, and the dashboard restarts what it did not stop itself. Stop it from the dashboard or turn the switch off.
 - **Container memory shows "-".** The memory cgroup is off on older Raspberry Pi OS, see [Supported hardware](#supported-hardware).
 - **No "Install app".** It needs HTTPS (the `tailscale serve` variant).
@@ -219,5 +224,9 @@ tests/          pytest suite, fake Docker, dev server with sample data
 - The interface is in Italian only and dark only. Texts are plain strings in `app/static`, a translation layer is a welcome contribution.
 - The Monitor checks TCP ports and HTTP(S), no ICMP ping and no push/heartbeat monitors.
 - One Docker host, one Raspberry per dashboard.
-- Containers removed with `docker compose down` no longer exist for Docker, so they are not listed.
+- Only containers that exist in Docker are listed. Once removed (from the dashboard or with `docker rm`) a container is gone from the list.
 - Not every Raspberry Pi model has been tested on real hardware (see [Supported hardware](#supported-hardware)).
+
+## License
+
+[MIT](LICENSE)

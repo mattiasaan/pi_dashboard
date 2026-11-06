@@ -608,3 +608,49 @@ def test_lan_client_is_accepted_and_internet_client_is_not_by_default():
             assert c.get("/api/health").status_code == code, ip
     from app import config
     assert config.BIND_ADDRESS == "all" or os.environ.get("BIND_ADDRESS")      # predefinito: tutte le interfacce
+
+
+# ---------------------------------------------------------------- rimozione dei container fermi
+def test_remove_stopped_container_forgets_it(authed):
+    from app import db
+    from app.collector import collector
+    collector._ctr_state = {"nextcloud": {"status": "exited"}}
+    names = lambda: [c["name"] for c in authed.get("/api/containers").json()["containers"]]
+    assert "nextcloud" in names()
+    db.set_setting("autorestart", {"nextcloud": {"enabled": True}, "pihole": {"enabled": True}})
+    collector.expected_stops.add("nextcloud")
+    r = authed.post("/api/containers/nextcloud/remove"); assert r.status_code == 200      # è già fermo
+    assert "nextcloud" not in names() and ("nextcloud", "remove") in fake_docker.STATE["calls"]
+    assert db.get_setting("autorestart", {}) == {"pihole": {"enabled": True}}           # resta solo chi esiste ancora
+    assert "nextcloud" not in collector.expected_stops
+    assert any("rimosso" in e["message"] for e in authed.get("/api/events").json()["events"])
+    assert authed.post("/api/containers/nextcloud/remove").status_code == 404          # già sparito
+    assert authed.post("/api/containers/pihole/remove").status_code == 400             # è in esecuzione: prima si ferma
+
+
+def test_remove_never_touches_the_dashboard_and_bulk_remove_reports_per_container(authed):
+    assert authed.post("/api/containers/pi-dashboard/remove").status_code == 403
+    r = authed.post("/api/containers-bulk", json={"action": "remove", "names": ["pi-dashboard", "pihole", "ghost"]}).json()["results"]
+    assert [x["ok"] for x in r] == [False, False, False]
+    assert r[0]["error"] == "Non posso modificare la dashboard da sé stessa"
+    assert r[1]["error"] == "Ferma il container prima di rimuoverlo" and r[2]["error"] == "Container non trovato"
+
+
+def test_real_docker_remove_only_when_stopped(monkeypatch):
+    from app import docker_api as d
+    removed = []
+
+    class C:
+        name, id = "x", "1"
+        def __init__(self, status): self.status = status
+        def remove(self, v=False, force=False): removed.append((v, force))
+    for status in ("running", "restarting", "paused"):
+        monkeypatch.setattr(d, "_get", lambda n, s=status: C(s))
+        monkeypatch.setattr(d, "_is_self", lambda c: False)
+        with pytest.raises(ValueError):
+            d.action("x", "remove")
+    assert removed == []
+    for status in ("exited", "created", "dead"):
+        monkeypatch.setattr(d, "_get", lambda n, s=status: C(s))
+        d.action("x", "remove")
+    assert removed == [(False, False)] * 3                       # senza force e senza toccare i volumi

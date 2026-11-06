@@ -14,7 +14,7 @@ Dashboard web scura e minimale per controllare un Raspberry Pi dal browser, in u
 
 **Container Docker**
 - Tutti i container, anche fermi o terminati, raggruppati per progetto Compose; filtri e ricerca
-- **Avvia** un container fermo con un tocco; azioni di gruppo (avvia i fermi, riavvia tutti, ferma tutti)
+- **Avvia** un container fermo con un tocco; **Rimuovi** lo elimina da Docker (solo se è fermo, come `docker rm`; volumi e immagini restano); azioni di gruppo (avvia i fermi, rimuovi i fermi, riavvia tutti, ferma tutti)
 - **Riavvio automatico** per container: se si ferma senza che l'abbia fermato la dashboard, riparte da solo (fino a 3 volte in 10 minuti, poi smette e ti avvisa)
 - Dettagli (immagine, comando, reti, cartelle, nomi delle variabili d'ambiente senza i valori), log anche in diretta
 - Spazio usato da Docker e pulizia sicura (immagini senza nome e cache di build; mai container né volumi)
@@ -68,7 +68,7 @@ In alternativa puoi usare l'immagine pubblicata senza costruirla: in `docker-com
 
 Con Tailscale attivo apri `http://IP-TAILSCALE-DEL-PI:8080` (`tailscale ip -4` sul Pi) oppure `http://NOME-DEL-PI:8080` con MagicDNS. Dalla rete di casa basta `http://IP-LAN-DEL-PI:8080` (per esempio `http://192.168.1.20:8080`, lo vedi con `hostname -I`) oppure `http://raspberrypi.local:8080`, senza Tailscale. Tailscale resta facoltativo: serve quando sei fuori casa.
 
-Se `DASH_PASSWORD` è vuota o è ancora un valore d'esempio (`cambiami`, `changeme`...), viene generata una password temporanea e scritta nei log (`docker compose logs pi-dashboard`). Meglio impostarne una tua.
+Se `DASH_PASSWORD` è vuota o è ancora un valore d'esempio (`cambiami`, `changeme`...), viene generata una password e salvata in `data/.password` (leggibile solo da root, **mai scritta nei log**), che resta la stessa a ogni riavvio. La leggi con `docker compose exec pi-dashboard cat /data/.password`; meglio comunque impostarne una tua nel `.env`.
 
 Aggiornamento: estrai o scarica la nuova versione sopra la cartella e lancia `docker compose up -d --build`. `.env` e `./data` restano.
 
@@ -179,6 +179,10 @@ Riavvio e spegnimento: il container non è privilegiato. Chiede a Docker di avvi
 
 Dati (`./data/metrics.db`, SQLite in WAL): campioni a 10 s per 6 ore, medie al minuto per 30 giorni, eventi 30 giorni, impostazioni permanenti, risultati del Monitor 7 giorni, interruzioni 90 giorni. Circa 5 MB per 30 giorni e poche scritture sulla SD. Backup: copia il file o scaricalo da **Sistema**.
 
+## Sicurezza
+
+L'accesso al socket Docker equivale a root sul Pi. Leggi [SECURITY.md](SECURITY.md). In breve: password lunga, solo LAN e Tailscale (o solo Tailscale), mai su Internet, niente HTTP semplice su reti di cui non ti fidi, Content-Security-Policy rigorosa, intestazione anti-CSRF su ogni scrittura, password richiesta di nuovo per riavvio e spegnimento, limite ai tentativi di login (5 ogni 5 minuti). Con `POWER_ENABLED=false` e `DOCKER_ENABLED=false` disattivi le funzioni più delicate.
+
 ## API
 
 Le rotte `/api/*` richiedono il login (cookie), tranne `/api/login`, `/api/health` e `/api/status`. Le scritture richiedono `X-Requested-With: pi-dashboard`. L'elenco completo, con un esempio di creazione di un controllo, è in [README.md](README.md#api).
@@ -204,6 +208,7 @@ Il frontend è JavaScript semplice, senza build. Vedi [CONTRIBUTING.md](CONTRIBU
 - **Il login funziona su Tailscale ma non in LAN (o viceversa).** Con `COOKIE_SECURE=true` il browser tiene il cookie solo su HTTPS, quindi gli indirizzi `http://` non fanno entrare. Usa l'indirizzo HTTPS oppure metti `COOKIE_SECURE=false`.
 - **"Docker non disponibile".** Controlla il volume `/var/run/docker.sock` e `DOCKER_ENABLED`.
 - **Riavvio o spegnimento non partono.** `SELF_IMAGE` deve coincidere con il nome reale dell'immagine (`docker images`).
+- **Un container che ho eliminato compare ancora, fermo.** La lista viene da Docker, quindi esiste ancora: `docker compose down` non rimuove i container che non sono in quel file compose o che appartengono a un altro progetto (serve `--remove-orphans`). Usa il pulsante **Rimuovi** sulla sua scheda (o **Rimuovi i fermi** sul progetto): lo elimina come `docker rm`, senza toccare volumi e immagini, e dimentica anche il suo riavvio automatico.
 - **Un container che ho fermato da terminale riparte.** Ha il riavvio automatico attivo e la dashboard riavvia ciò che non ha fermato lei: fermalo dal pulsante Ferma o spegni l'interruttore.
 - **Il riavvio automatico non basta.** Dopo 3 tentativi in 10 minuti si ferma e ti avvisa: guarda i log del container.
 - **La memoria dei container è "-".** Cgroup della memoria spento su un Raspberry Pi OS vecchio (vedi [Raspberry supportati](#raspberry-supportati)).
@@ -217,5 +222,9 @@ Il frontend è JavaScript semplice, senza build. Vedi [CONTRIBUTING.md](CONTRIBU
 - L'interfaccia è solo in italiano e solo a tema scuro.
 - Il Monitor controlla porte TCP e pagine web: niente ping ICMP e niente controlli "heartbeat" (push).
 - Un solo Docker (quello locale), un solo Raspberry per dashboard.
-- I container eliminati (per esempio con `docker compose down`) non esistono più per Docker e non compaiono.
+- Compaiono solo i container che esistono in Docker: una volta rimosso (dalla dashboard o con `docker rm`) un container sparisce dalla lista.
 - Non tutti i modelli di Raspberry sono stati provati su hardware reale.
+
+## Licenza
+
+[MIT](LICENSE)

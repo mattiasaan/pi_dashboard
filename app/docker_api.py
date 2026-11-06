@@ -168,8 +168,8 @@ def _get(name: str):
 
 def action(name: str, act: str) -> str:
     c = _get(name)
-    if _is_self(c) and act in ("stop", "restart", "kill"):
-        raise PermissionError("Non posso fermare la dashboard da sé stessa: usa `docker compose` dall'host")
+    if _is_self(c) and act in ("stop", "restart", "kill", "remove"):
+        raise PermissionError("Non posso modificare la dashboard da sé stessa: usa `docker compose` dall'host")
     try:
         if act == "start":
             c.start()
@@ -177,6 +177,11 @@ def action(name: str, act: str) -> str:
             c.stop(timeout=10)
         elif act == "restart":
             c.restart(timeout=10)
+        elif act == "remove":
+            # come `docker rm`: solo se è fermo. Volumi e immagine non si toccano.
+            if c.status not in ("exited", "created", "dead"):
+                raise ValueError("Ferma il container prima di rimuoverlo")
+            c.remove(v=False, force=False)
         else:
             raise ValueError("Azione non valida")
     except APIError as e:

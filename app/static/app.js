@@ -527,7 +527,7 @@ function ctrCard(c) {
       <div><div class="k"><span>Memoria</span><b>${c.mem_used == null ? '-' : bytes(c.mem_used, 0)}</b></div><div class="bar"><span style="width:${memPct}%"></span></div></div></div>` : '';
   const acts = c.is_self ? '<span class="muted">Questa dashboard</span><span class="grow"></span>'
     : (run ? `<button class="btn sm" data-ca="restart" data-n="${n}" ${busy ? 'disabled' : ''}>Riavvia</button><button class="btn sm danger" data-ca="stop" data-n="${n}" ${busy ? 'disabled' : ''}>Ferma</button>`
-      : `<button class="btn sm primary" data-ca="start" data-n="${n}" ${busy ? 'disabled' : ''}>${busy ? 'Avvio…' : 'Avvia'}</button>`);
+      : `<button class="btn sm primary" data-ca="start" data-n="${n}" ${busy ? 'disabled' : ''}>${busy ? 'Avvio…' : 'Avvia'}</button><button class="btn sm danger" data-ca="remove" data-n="${n}" ${busy ? 'disabled' : ''} title="Elimina il container da Docker (volumi e immagine restano)">Rimuovi</button>`);
   return `<article class="panel ctr ${run ? '' : 'stopped'} ${bad ? 'down-bad' : ''}">
     <div class="ctr-top"><div><div class="ctr-name">${n}</div><div class="ctr-img">${esc(c.image)}</div></div>${ctrStatus(c)}</div>
     <div class="ctr-meta">${meta.map((m) => `<span>${m}</span>`).join('')}</div>${res}
@@ -558,7 +558,7 @@ function renderContainers() {
   $('#c-list').innerHTML = keys.map((k) => {
     const items = groups.get(k), gs = items.filter((c) => isStopped(c) && !c.is_self).length, gr = items.filter((c) => !isStopped(c) && !c.is_self).length;
     const head = showHeads ? `<div class="group-head"><h2>${k ? esc(k) : 'Altri container'}</h2><span class="sub">${items.length} container${k ? ', progetto Compose' : ''}</span>
-      <div class="gact">${k && gs ? `<button class="btn sm" data-ga="start" data-g="${esc(k)}">Avvia i fermi (${gs})</button>` : ''}
+      <div class="gact">${k && gs ? `<button class="btn sm" data-ga="start" data-g="${esc(k)}">Avvia i fermi (${gs})</button><button class="btn sm danger" data-ga="remove" data-g="${esc(k)}">Rimuovi i fermi</button>` : ''}
       ${k && gr ? `<button class="btn sm" data-ga="restart" data-g="${esc(k)}">Riavvia tutti</button><button class="btn sm danger" data-ga="stop" data-g="${esc(k)}">Ferma tutti</button>` : ''}</div></div>` : '';
     return `<section class="ctr-group">${head}<div class="ctr-grid">${items.map(ctrCard).join('')}</div></section>`;
   }).join('');
@@ -583,10 +583,14 @@ async function ctrAction(name, act) {
     const ok = await confirmDialog({ title: `Fermare ${name}?`, text: 'Il container verrà arrestato. Potrai riavviarlo da questa pagina.', danger: true, okLabel: 'Ferma' });
     if (!ok) return;
   }
+  if (act === 'remove') {
+    const ok = await confirmDialog({ title: `Rimuovere ${name}?`, text: 'Il container viene eliminato da Docker (come docker rm) e sparisce da questa lista. I volumi con i dati e l\'immagine restano. Se fa parte di un progetto Compose, `docker compose up -d` lo ricrea.', danger: true, okLabel: 'Rimuovi' });
+    if (!ok) return;
+  }
   CT.busy.add(name); renderContainers();
   try {
     await api(`/api/containers/${encodeURIComponent(name)}/${act}`, { method: 'POST' });
-    toast(`${name}: ${{ start: 'avviato', stop: 'fermato', restart: 'riavviato' }[act]}`);
+    toast(`${name}: ${{ start: 'avviato', stop: 'fermato', restart: 'riavviato', remove: 'rimosso' }[act]}`);
   } catch (e) { toast(e.message, true); }
   CT.busy.delete(name); await loadContainers();
 }
@@ -603,13 +607,16 @@ async function bulk(action, names, title) {
 
 async function groupAction(project, act) {
   const items = CT.data.filter((c) => c.project === project && !c.is_self);
-  const names = items.filter((c) => (act === 'start' ? isStopped(c) : !isStopped(c))).map((c) => c.name);
+  const names = items.filter((c) => (act === 'start' || act === 'remove' ? isStopped(c) : !isStopped(c))).map((c) => c.name);
   if (!names.length) return;
-  if (act !== 'start') {
+  if (act === 'remove') {
+    const ok = await confirmDialog({ title: `Rimuovere ${names.length} container fermi di «${project}»?`, text: `${names.join(', ')}. Volumi e immagini restano; \`docker compose up -d\` li ricrea.`, danger: true, okLabel: 'Rimuovi' });
+    if (!ok) return;
+  } else if (act !== 'start') {
     const ok = await confirmDialog({ title: `${act === 'stop' ? 'Fermare' : 'Riavviare'} ${names.length} container di «${project}»?`, text: names.join(', '), danger: act === 'stop', okLabel: act === 'stop' ? 'Ferma tutti' : 'Riavvia tutti' });
     if (!ok) return;
   }
-  await bulk(act, names, { start: 'Avviati', stop: 'Fermati', restart: 'Riavviati' }[act]);
+  await bulk(act, names, { start: 'Avviati', stop: 'Fermati', restart: 'Riavviati', remove: 'Rimossi' }[act]);
 }
 
 async function startAllStopped() {

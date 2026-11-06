@@ -193,18 +193,29 @@ def containers(stats: int = 1):
     return {"containers": lst}
 
 
+def _forget_container(name: str) -> None:
+    """Dopo la rimozione di un container non resta traccia di lui nelle impostazioni né nello stato osservato."""
+    auto = db.get_setting("autorestart", {}) or {}
+    if auto.pop(name, None) is not None:
+        db.set_setting("autorestart", auto)
+    collector.expected_stops.discard(name)
+    collector._ctr_state.pop(name, None)
+
+
 @app.post("/api/containers/{name}/{act}", dependencies=api_dep)
 def container_action(name: str, act: str):
-    if act not in ("start", "stop", "restart"):
+    if act not in ("start", "stop", "restart", "remove"):
         raise HTTPException(400, "Azione non valida")
     if act in ("stop", "restart"):
         collector.expected_stops.add(name)
     real = _docker_guard(docker_api.action, name, act)
-    label = {"start": "avviato", "stop": "fermato", "restart": "riavviato"}[act]
+    label = {"start": "avviato", "stop": "fermato", "restart": "riavviato", "remove": "rimosso"}[act]
     db.add_event("info", "container", f"Container «{real}» {label} dalla dashboard")
     collector._last_containers = 0  # aggiorna subito lo stato osservato
     if act == "start":
         collector.expected_stops.discard(name)
+    if act == "remove":
+        _forget_container(real)
     return {"ok": True}
 
 
@@ -243,7 +254,7 @@ class BulkIn(BaseModel):
 
 @app.post("/api/containers-bulk", dependencies=api_dep)
 def containers_bulk(body: BulkIn):
-    if body.action not in ("start", "stop", "restart"):
+    if body.action not in ("start", "stop", "restart", "remove"):
         raise HTTPException(400, "Azione non valida")
     if not 1 <= len(body.names) <= 50:
         raise HTTPException(400, "Seleziona da 1 a 50 container")
@@ -253,6 +264,8 @@ def containers_bulk(body: BulkIn):
             collector.expected_stops.add(name)
         try:
             real = docker_api.action(name, body.action)
+            if body.action == "remove":
+                _forget_container(real)
             results.append({"name": real, "ok": True})
         except docker_api.DockerUnavailable as e:
             raise HTTPException(503, str(e)) from None
@@ -262,16 +275,16 @@ def containers_bulk(body: BulkIn):
             if isinstance(e, LookupError):
                 why = "Container non trovato"
             elif isinstance(e, PermissionError):
-                why = "Non posso fermare la dashboard da sé stessa"
+                why = "Non posso modificare la dashboard da sé stessa"
             elif isinstance(e, ValueError):
-                why = "Operazione non valida"
+                why = "Ferma il container prima di rimuoverlo" if body.action == "remove" else "Operazione non valida"
             else:
                 log.warning("Operazione %s su %s non riuscita: %s", body.action, name, e)
                 why = "Docker non ha eseguito l'operazione (dettagli nei log)"
             results.append({"name": name, "ok": False, "error": why})
     done = [r["name"] for r in results if r["ok"]]
     if done:
-        label = {"start": "avviati", "stop": "fermati", "restart": "riavviati"}[body.action]
+        label = {"start": "avviati", "stop": "fermati", "restart": "riavviati", "remove": "rimossi"}[body.action]
         db.add_event("info", "container", f"Container {label} dalla dashboard: {', '.join(done)}")
     collector._last_containers = 0
     return {"results": results}
