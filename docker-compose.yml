@@ -9,6 +9,11 @@ services:
     # La rete e i PID dell'host servono per vedere l'intera macchina (interfacce, processi).
     network_mode: host
     pid: host
+    # Serve alla sezione "Porte e link" per sapere quale processo dell'host usa ogni porta (legge /proc/<pid>/fd,
+    # in sola lettura). Senza, le porte compaiono lo stesso ma molte restano "processo di root". Puoi toglierlo.
+    # Se il Pi usa AppArmor (Ubuntu) e i processi restano non visibili, aggiungi anche:
+    #   security_opt: [apparmor:unconfined]
+    cap_add: [SYS_PTRACE]
     env_file: .env
     environment:
       SELF_IMAGE: pi-dashboard:latest

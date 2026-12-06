@@ -20,6 +20,8 @@ Dashboard web scura e minimale per controllare un Raspberry Pi dal browser, in u
 - Spazio usato da Docker e pulizia sicura (immagini senza nome e cache di build; mai container né volumi)
 - La dashboard non può fermare o riavviare sé stessa
 
+**Porte e link**: tutte le porte usate sul Pi, raggruppate per progetto, con chi le usa (container, servizio systemd, programma) e da dove si raggiungono (tutte le reti, solo Tailscale, solo il Pi); i link di Tailscale Serve e Funnel; avvisi sui conflitti; ricerca di una porta libera; nomi, note, porte riservate e link aggiunti a mano. Vedi [la sezione dedicata](#porte-e-link).
+
 **Monitor**: vedi [la sezione dedicata](#monitor).
 
 **Modalità schermo**: vista per un tablet appeso al muro (`/#schermo`), con orologio grande, schermo sempre acceso e schermo intero.
@@ -125,6 +127,22 @@ Opzioni (in *Opzioni avanzate*): codici HTTP accettati (predefinito `200-399`, p
 
 **Webhook.** `WEBHOOK_URL` riceve ogni avviso (warn e critico) più i rientri di Monitor e avvisi. Con `WEBHOOK_FORMAT=json` invia `{"level","kind","message","ts","text","content"}` (`text` per Slack, `content` per Discord); con `text` invia il solo messaggio, adatto a [ntfy](https://ntfy.sh) (`https://ntfy.sh/il-tuo-topic`).
 
+## Porte e link
+
+Una pagina per sapere quali porte usano i tuoi progetti sul Pi e con quali indirizzi Tailscale li raggiungi. Tre viste: per progetto, tabella di tutte le porte, Tailscale.
+
+**Cosa si rileva da solo**
+- Le porte TCP in ascolto e quelle UDP aperte, da `/proc/net` (la dashboard usa la rete dell'host, quindi le vede tutte). Le porte UDP alte usate di passaggio sono escluse; quelle di sistema (SSH, DNS, mDNS, Tailscale...) si mostrano con un interruttore.
+- Chi usa ogni porta: il container (anche con la rete dell'host), il servizio systemd o il programma, con il suo utente. Le porte dei container fermi compaiono come "ferme": sai che sono prenotate.
+- Da dove si raggiunge: tutte le reti, solo la LAN, solo Tailscale o solo il Pi.
+- Il progetto: quello Compose del container, altrimenti il nome del servizio o del programma.
+- I link di Tailscale **Serve** e **Funnel** del Pi (dal socket di `tailscaled`) e dei container con l'immagine `tailscale/tailscale` (con `tailscale serve status --json` eseguito al loro interno), con la porta a cui portano e i container che ne condividono la rete. Tutto in sola lettura: la dashboard non cambia mai la configurazione di Tailscale.
+- Avvisi: un container fermo che non potrà ripartire perché la sua porta è occupata, più container fermi sulla stessa porta, una porta riservata a un progetto ma usata da un altro, un link Tailscale che porta a una porta dove non risponde nessuno.
+
+**Cosa aggiungi tu** (tocca il numero della porta o *Modifica*): il nome del progetto, una nota, il link da aprire, le porte riservate a progetti non ancora avviati, i link Tailscale di altri dispositivi o che la dashboard non riesce a leggere, le voci da nascondere. Restano nel database anche quando il servizio è spento. **Trova porta libera** propone una porta non usata, non riservata e a cui non punta già un link Tailscale; da ogni porta o link crei un controllo del **Monitor** con un tocco.
+
+**Permessi.** Per sapere quale processo dell'host usa una porta la dashboard legge `/proc/<pid>/fd`, e il kernel lo permette solo con `SYS_PTRACE`: per questo `docker-compose.yml` contiene `cap_add: [SYS_PTRACE]`. Puoi toglierlo: le porte compaiono lo stesso e quelle dei container si riconoscono da Docker, ma i servizi e i programmi dell'host restano "Processo di root". Dove AppArmor è attivo (per esempio Ubuntu; su Raspberry Pi OS di solito è spento) può servire anche `security_opt: [apparmor:unconfined]`: la pagina ti dice quale dei due manca.
+
 ## Uso quotidiano
 
 ```bash
@@ -154,6 +172,8 @@ Tutto nel file `.env`. Dopo ogni modifica: `docker compose up -d`.
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | vuote | Avvisi Telegram. |
 | `WEBHOOK_URL`, `WEBHOOK_FORMAT` | vuota, `json` | Webhook per gli avvisi. |
 | `STATUS_PAGE`, `STATUS_TITLE` | `false` | Pagina di stato su `/status`. |
+| `TAILSCALE_SOCKET` | automatico | Socket di `tailscaled` da cui leggere Serve e Funnel, come percorso dentro il container. Vuoto: `/host/run/tailscale/tailscaled.sock`. |
+| `TAILSCALE_SIDECARS` | `true` | Legge Serve e Funnel anche dai container `tailscale/tailscale`. |
 | `DOCKER_ENABLED` | `true` | `false` disattiva la gestione dei container. |
 | `POWER_ENABLED` | `true` | `false` disattiva riavvio e spegnimento. |
 | `LIVE_INTERVAL`, `SAMPLE_INTERVAL` | `2`, `10` | Secondi tra aggiornamenti live e campioni nel database. |
@@ -173,7 +193,7 @@ Browser ── HTTP ──> FastAPI (un processo, un worker)
                       └─ thread "monitor"    controlli di raggiungibilità
 ```
 
-Il `docker-compose.yml` dà al container `network_mode: host` e `pid: host` (per vedere interfacce e processi veri), `/:/host:ro` (filesystem dell'host in sola lettura), `/var/run/docker.sock` (gestione container) e `./data:/data` (database e chiave di sessione).
+Il `docker-compose.yml` dà al container `network_mode: host` e `pid: host` (per vedere interfacce e processi veri), `/:/host:ro` (filesystem dell'host in sola lettura), `/var/run/docker.sock` (gestione container), `./data:/data` (database e chiave di sessione) e `cap_add: [SYS_PTRACE]` (per riconoscere i processi in **Porte e link**).
 
 Riavvio e spegnimento: il container non è privilegiato. Chiede a Docker di avviare per pochi secondi un container temporaneo con la stessa immagine e i permessi per entrare nei namespace di PID 1 ed eseguire `systemctl reboot` o `poweroff`.
 
@@ -193,7 +213,7 @@ Python 3.11 o superiore, qualsiasi sistema:
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check . && pytest                       # 73 test, senza Pi né Docker
+ruff check . && pytest                       # 97 test, senza Pi né Docker
 DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # dati di esempio e Docker simulato
 ```
 
@@ -211,6 +231,8 @@ Il frontend è JavaScript semplice, senza build. Vedi [CONTRIBUTING.md](CONTRIBU
 - **Un container che ho eliminato compare ancora, fermo.** La lista viene da Docker, quindi esiste ancora: `docker compose down` non rimuove i container che non sono in quel file compose o che appartengono a un altro progetto (serve `--remove-orphans`). Usa il pulsante **Rimuovi** sulla sua scheda (o **Rimuovi i fermi** sul progetto): lo elimina come `docker rm`, senza toccare volumi e immagini, e dimentica anche il suo riavvio automatico.
 - **Un container che ho fermato da terminale riparte.** Ha il riavvio automatico attivo e la dashboard riavvia ciò che non ha fermato lei: fermalo dal pulsante Ferma o spegni l'interruttore.
 - **Il riavvio automatico non basta.** Dopo 3 tentativi in 10 minuti si ferma e ti avvisa: guarda i log del container.
+- **In Porte e link molte porte sono "Processo di root".** Manca il permesso `SYS_PTRACE` oppure lo blocca AppArmor: la pagina dice quale dei due (vedi [Porte e link](#porte-e-link)), poi `docker compose up -d`.
+- **In Porte e link non vedo i link di Tailscale.** Tailscale deve girare sul Pi (`tailscale status`). La dashboard ne legge il socket attraverso il volume `/:/host`; se `tailscaled` ne usa un altro, mettilo in `TAILSCALE_SOCKET` con `/host` davanti. Per i container Tailscale serve `DOCKER_ENABLED=true`.
 - **La memoria dei container è "-".** Cgroup della memoria spento su un Raspberry Pi OS vecchio (vedi [Raspberry supportati](#raspberry-supportati)).
 - **Non vedo "Installa app".** Serve HTTPS (variante con `tailscale serve`).
 - **Ho dimenticato la password.** Cambia `DASH_PASSWORD` nel `.env` e `docker compose up -d`. Dopo 5 errori il login si blocca 5 minuti (o riavvia il container).

@@ -10,6 +10,7 @@ A dark, minimal web dashboard for your Raspberry Pi, in a single Docker containe
 - **History**: 1 hour to 30 days of CPU, memory, temperature, network, I/O, load, frequency and disk, with average / min / max and CSV export. Gaps (Pi switched off) show as gaps, not as fake lines.
 - **Processes**: search, sort, group by name, details (command, user, memory, open files, listening ports), terminate / kill / pause / resume. PID 1 and the dashboard itself are protected.
 - **Docker**: every container including stopped ones, grouped by Compose project; start, stop, restart, **remove** (stopped ones only, like `docker rm`), bulk actions, details, live logs, per-container **auto-restart**, disk usage and a safe prune (never touches containers or volumes).
+- **Ports and links**: every port in use on the Pi, grouped by project, with what uses it (container, systemd service, program) and where it can be reached from (every network, Tailscale only, the Pi only); Tailscale Serve and Funnel links; conflict warnings; a free-port finder; names, notes, reserved ports and links you add by hand. See [below](#ports-and-links).
 - **Monitor** (uptime-robot style): see [below](#monitor).
 - **Alerts**: temperature, CPU, memory, disk, under-voltage, throttling, containers that stop or become unhealthy, monitor checks that fail. In the dashboard, by Telegram and/or a generic webhook (ntfy, Discord, Slack, Home Assistant). Each alert fires only after the condition lasts, and reports when it clears.
 - **System**: model, OS, power status, fan speed (Pi 5), disks with a "full in N days" forecast, network interfaces, database backup download, reboot and shutdown (password asked again).
@@ -108,6 +109,22 @@ Options (under *Advanced options*): accepted status codes (default `200-399`, fo
 
 **Webhook.** `WEBHOOK_URL` receives every warning and critical alert plus Monitor and alert recoveries. `WEBHOOK_FORMAT=json` posts `{"level","kind","message","ts","text","content"}` (`text` for Slack-style hooks, `content` for Discord). `WEBHOOK_FORMAT=text` posts the plain message, ideal for [ntfy](https://ntfy.sh) (`https://ntfy.sh/your-topic`).
 
+## Ports and links
+
+One page to see which ports your projects use on the Pi and which Tailscale addresses reach them. Three views: by project, a table of every port, Tailscale.
+
+**Detected automatically**
+- Listening TCP ports and open UDP ports, from `/proc/net` (the dashboard shares the host network, so it sees them all). Short-lived high UDP ports are left out; system ports (SSH, DNS, mDNS, Tailscale...) are behind a switch.
+- What uses each port: the container (host-network ones too), the systemd service or the program, with its user. Ports published by stopped containers are listed as "stopped", so you know they are taken.
+- Where it can be reached from: every network, LAN only, Tailscale only, or the Pi only.
+- The project: the container's Compose project, otherwise the service or program name.
+- Tailscale **Serve** and **Funnel** links of the Pi (from the `tailscaled` socket) and of containers running the `tailscale/tailscale` image (by running `tailscale serve status --json` inside them), with the local port they lead to and the containers sharing their network. All read-only: the dashboard never changes the Tailscale configuration.
+- Warnings: a stopped container that cannot start again because its port is taken, several stopped containers on the same port, a port reserved for one project but used by another, a Tailscale link pointing at a port nothing listens on.
+
+**Added by you** (tap the port number or *Edit*): project name, a note, the link to open, ports reserved for projects not running yet, Tailscale links of other devices or that the dashboard cannot read, entries to hide. They are stored in the database and stay when the service is off. **Find a free port** suggests a port that is not in use, not reserved and not already the target of a Tailscale link; any port or link becomes a **Monitor** check in one tap.
+
+**Permissions.** To know which host process owns a port the dashboard reads `/proc/<pid>/fd`, which the kernel allows only with `SYS_PTRACE`: that is why `docker-compose.yml` has `cap_add: [SYS_PTRACE]`. You can remove it: ports are still listed and container ports are still recognised through Docker, but host services and programs show as "Processo di root". Where AppArmor is enforcing (Ubuntu for example; usually off on Raspberry Pi OS) you may also need `security_opt: [apparmor:unconfined]`: the page tells you which one is missing.
+
 ## Configuration
 
 Everything is set in `.env`. After a change run `docker compose up -d`.
@@ -126,6 +143,8 @@ Everything is set in `.env`. After a change run `docker compose up -d`.
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | empty | Telegram alerts. |
 | `WEBHOOK_URL`, `WEBHOOK_FORMAT` | empty, `json` | Generic webhook for alerts. |
 | `STATUS_PAGE`, `STATUS_TITLE` | `false` | Public (tailnet-only) status page at `/status`. |
+| `TAILSCALE_SOCKET` | automatic | `tailscaled` socket used to read Serve and Funnel, as a path inside the container. Empty: `/host/run/tailscale/tailscaled.sock`. |
+| `TAILSCALE_SIDECARS` | `true` | Also read Serve and Funnel from `tailscale/tailscale` containers. |
 | `DOCKER_ENABLED` | `true` | `false` turns off container management. |
 | `POWER_ENABLED` | `true` | `false` turns off reboot and shutdown. |
 | `LIVE_INTERVAL`, `SAMPLE_INTERVAL` | `2`, `10` | Seconds between live updates and between database samples. |
@@ -145,7 +164,7 @@ Browser ── HTTP ──> FastAPI (one process, one worker)
                       └─ thread "monitor"    reachability checks
 ```
 
-`docker-compose.yml` gives the container: `network_mode: host` and `pid: host` (to see the real interfaces and processes), `/:/host:ro` (read-only host filesystem for disk and system info), `/var/run/docker.sock` (container management), `./data:/data` (database and session key).
+`docker-compose.yml` gives the container: `network_mode: host` and `pid: host` (to see the real interfaces and processes), `/:/host:ro` (read-only host filesystem for disk and system info), `/var/run/docker.sock` (container management), `./data:/data` (database and session key), `cap_add: [SYS_PTRACE]` (to identify processes in **Ports and links**).
 
 Reboot and shutdown: the container is not privileged. It asks Docker to run a short-lived helper container from the same image, with the permissions to enter PID 1's namespaces and run `systemctl reboot` or `poweroff`.
 
@@ -171,6 +190,7 @@ All `/api/*` routes need the login cookie, except `/api/login`, `/api/health` an
 | `GET /api/checks/{id}`, `PUT /api/checks/{id}`, `DELETE /api/checks/{id}` | Detail (chart, incidents), edit, delete |
 | `POST /api/checks/{id}/enabled`, `POST /api/checks/{id}/run` | Pause, run now |
 | `GET /api/status`, `GET /status` | Public status page (only with `STATUS_PAGE=true`) |
+| `GET /api/ports?refresh=1`, `PUT /api/ports/user`, `DELETE /api/ports/user?key=port:tcp/8080` | Ports and Tailscale links, your names, notes and reservations |
 | `GET /api/events`, `GET/PUT /api/settings`, `POST /api/settings/test-telegram`, `POST /api/settings/test-webhook` | Events, thresholds, notification tests |
 | `POST /api/power` | Reboot or shutdown (password in the body) |
 | `GET /api/db/download` | Consistent copy of the database |
@@ -190,7 +210,7 @@ Python 3.11 or newer, any OS:
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check . && pytest                       # 73 tests, no Pi or Docker needed
+ruff check . && pytest                       # 97 tests, no Pi or Docker needed
 
 DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # sample data + fake Docker
 ```
@@ -198,7 +218,7 @@ DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # samp
 The frontend is plain JavaScript with no build step. See [CONTRIBUTING.md](CONTRIBUTING.md). Layout:
 
 ```
-app/            main.py (routes), collector.py, monitor.py, alerts.py, docker_api.py, system.py,
+app/            main.py (routes), collector.py, monitor.py, alerts.py, docker_api.py, system.py, ports.py,
                 db.py, auth.py, netguard.py, config.py, static/ (HTML, CSS, JS, vendored Chart.js and font)
 tests/          pytest suite, fake Docker, dev server with sample data
 .github/        CI (tests, lint, multi-arch image build), release workflow, issue and PR templates
@@ -213,6 +233,8 @@ tests/          pytest suite, fake Docker, dev server with sample data
 - **Reboot or shutdown do nothing.** `SELF_IMAGE` must match the real image name (`docker images`).
 - **A container I deleted is still in the list, stopped.** The list comes straight from Docker, so it still exists there: `docker compose down` does not remove containers that are not in that compose file or belong to another project (add `--remove-orphans`). Use the **Remove** button on its card (or **Remove stopped** on its project); it removes the container like `docker rm`, never volumes or images, and also forgets its auto-restart setting.
 - **A container I stopped from the terminal keeps coming back.** It has auto-restart on, and the dashboard restarts what it did not stop itself. Stop it from the dashboard or turn the switch off.
+- **Ports and links: many ports show "Processo di root".** `SYS_PTRACE` is missing or AppArmor blocks it: the page says which (see [Ports and links](#ports-and-links)), then `docker compose up -d`.
+- **Ports and links: no Tailscale links.** Tailscale must run on the Pi (`tailscale status`). The dashboard reads its socket through the `/:/host` volume; if `tailscaled` uses another path, put it in `TAILSCALE_SOCKET` with `/host` in front. Tailscale containers need `DOCKER_ENABLED=true`.
 - **Container memory shows "-".** The memory cgroup is off on older Raspberry Pi OS, see [Supported hardware](#supported-hardware).
 - **No "Install app".** It needs HTTPS (the `tailscale serve` variant).
 - **Login works on Tailscale but not on the LAN (or the reverse).** With `COOKIE_SECURE=true` the browser only keeps the cookie over HTTPS, so plain `http://` addresses fail to log in. Use the HTTPS address or set `COOKIE_SECURE=false`.

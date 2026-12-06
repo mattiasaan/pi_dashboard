@@ -94,8 +94,27 @@ def install(monkeypatch=None):
         STATE["calls"].append(("prune", what))
         return {"reclaimed": 300_000_000, "removed": 2}
 
+    def port_bindings():
+        out = []
+        for c in STATE["containers"]:
+            binds = []
+            for p in c["ports"]:                      # "8080→80/tcp" oppure "127.0.0.1:8080→80/tcp"
+                host, _, cport = p.partition("→")
+                ip, _, hp = host.rpartition(":")
+                num, _, proto = cport.partition("/")
+                binds.append({"host_ip": ip or "0.0.0.0", "host_port": int(hp), "container_port": int(num), "proto": proto})
+            out.append({"id": c["id"] * 5 + "abcd", "name": c["name"], "status": c["status"], "image": c["image"],
+                        "project": c["project"], "service": c["service"], "network_mode": "host" if c["is_self"] else "bridge",
+                        "bindings": binds, "exposed": [{"port": 8080, "proto": "tcp"}] if c["is_self"] else [],
+                        "is_self": c["is_self"], "tailscale": False, "ts_socket": "/tmp/tailscaled.sock"})
+        return out
+
+    def exec_json(name, cmd):
+        STATE["calls"].append((name, "exec", " ".join(cmd)))
+        raise RuntimeError("exec non disponibile nel Docker simulato")
+
     patches = dict(list_containers=list_containers, action=action, logs=logs, reboot_host=reboot_host,
-                   details=details, usage=usage, prune=prune)
+                   details=details, usage=usage, prune=prune, port_bindings=port_bindings, exec_json=exec_json)
     for k, v in patches.items():
         if monkeypatch:
             monkeypatch.setattr(docker_api, k, v)

@@ -11,7 +11,7 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, alerts, auth, config, db, docker_api, netguard, system
+from . import __version__, alerts, auth, config, db, docker_api, netguard, ports, system
 from .collector import collector
 from .monitor import MAX_CHECKS, monitor, validate_check, validate_options
 
@@ -305,6 +305,39 @@ def docker_prune(body: PruneIn):
     what = "immagini senza nome" if body.what == "images" else "cache di build"
     db.add_event("info", "container", f"Pulizia Docker ({what}): liberati {r['reclaimed']} byte")
     return r
+
+
+# ------------------------------------------------------------------ porte e link (Tailscale Serve/Funnel)
+@app.get("/api/ports", dependencies=api_dep)
+def ports_overview(refresh: int = 0):
+    return ports.overview(force=bool(refresh))
+
+
+class PortUserIn(BaseModel):
+    key: str
+    project: str = ""
+    note: str = ""
+    url: str = ""
+    target: str = ""
+    hidden: bool = False
+    manual: bool = False
+    funnel: bool = False
+
+
+@app.put("/api/ports/user", dependencies=api_dep)
+def ports_user_save(body: PortUserIn):
+    try:
+        key = ports.save_user(body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"ok": True, "key": key}
+
+
+@app.delete("/api/ports/user", dependencies=api_dep)
+def ports_user_delete(key: str):
+    if not ports.delete_user(key):
+        raise HTTPException(404, "Voce non trovata")
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ monitor di raggiungibilità

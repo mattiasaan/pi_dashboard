@@ -63,6 +63,13 @@ SELF_IMAGE = os.environ.get("SELF_IMAGE", "pi-dashboard:latest")
 DOCKER_ENABLED = os.environ.get("DOCKER_ENABLED", "true").lower() == "true"
 POWER_ENABLED = os.environ.get("POWER_ENABLED", "true").lower() == "true"
 
+# Sezione Porte: socket di tailscaled per leggere Tailscale Serve e Funnel del Pi (LocalAPI, sola lettura).
+# Vuoto = lo cerca da solo in /run/tailscale/tailscaled.sock dell'host, visibile attraverso la cartella /host.
+TAILSCALE_SOCKET = os.environ.get("TAILSCALE_SOCKET", "")
+# Legge Serve e Funnel anche dai container Tailscale "sidecar" (immagine tailscale/tailscale) eseguendo
+# `tailscale serve status --json` al loro interno: un comando di sola lettura.
+TAILSCALE_SIDECARS = os.environ.get("TAILSCALE_SIDECARS", "true").lower() == "true"
+
 
 def _write_private(path: Path, text: str) -> None:
     """Crea il file già con permessi 0600 (nessun istante in cui è leggibile da altri)."""

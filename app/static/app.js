@@ -44,9 +44,26 @@ function toast(msg, err = false) {
   const el = document.createElement('div');
   el.className = 'toast' + (err ? ' err' : '');
   el.textContent = msg;
+  el.title = 'Tocca per chiudere';
+  el.onclick = () => el.remove();
   $('#toasts').append(el);
   setTimeout(() => el.remove(), err ? 7000 : 3500);
 }
+
+// copia negli appunti; senza HTTPS il browser non offre navigator.clipboard e si usa il vecchio metodo
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+    ($('dialog[open]') || document.body).append(ta);     // fuori da una finestra aperta non si può selezionare
+    ta.select();
+    try { document.execCommand('copy'); } finally { ta.remove(); }
+  }
+  toast(`Copiato: ${text}`);
+}
+const copyBtn = (text) => `<button type="button" class="icon-btn" data-copy="${esc(text)}" aria-label="Copia ${esc(text)}" title="Copia"><svg class="ic"><use href="#i-copy"/></svg></button>`;
 
 async function api(path, opts = {}) {
   const r = await fetch(path, {
@@ -84,8 +101,8 @@ const S = {
 };
 const WINDOW = 300; // secondi mostrati nei grafici live e nelle sparkline
 const MAX_LIVE = 400;
-const TABS = ['panoramica', 'storico', 'processi', 'container', 'monitor', 'sistema', 'eventi', 'schermo'];
-const MORE_TABS = ['monitor', 'sistema', 'eventi', 'schermo'];
+const TABS = ['panoramica', 'storico', 'processi', 'container', 'porte', 'monitor', 'sistema', 'eventi', 'schermo'];
+const MORE_TABS = ['porte', 'monitor', 'sistema', 'eventi', 'schermo'];
 
 // ------------------------------------------------------------------ grafici
 const C = { s1: '#3987e5', s2: '#d95926', s3: '#199e70', s4: '#c98500', s7: '#9085e9', grid: '#2c2c2a', axis: '#383835', muted: '#94938a' };
@@ -513,13 +530,20 @@ function ctrStatus(c) {
   return status('off', c.status === 'created' ? 'Creato' : 'Fermo');
 }
 
+// "8080→80/tcp": la porta dell'host diventa un collegamento se è probabilmente una pagina web
+function ctrPortHTML(p) {
+  const m = /^(\d+)→(\d+)\/(\w+)$/.exec(p);
+  if (!m || m[3] !== 'tcp' || NON_HTTP.has(+m[1])) return esc(p);
+  return `<a class="link" href="${esc(webUrl(location.hostname, +m[1]))}" target="_blank" rel="noopener noreferrer" title="Apri in una nuova scheda">${m[1]}</a>→${m[2]}/${m[3]}`;
+}
+
 function ctrCard(c) {
   const run = c.status === 'running', busy = CT.busy.has(c.name), n = esc(c.name);
   const bad = !run && (c.exit_code || c.oom_killed);
   const started = parseISO(c.started_at), finished = parseISO(c.finished_at);
   const meta = [];
   meta.push(run ? (started ? `In esecuzione da ${dur(Date.now() / 1000 - started)}` : 'In esecuzione') : (finished ? `Fermo da ${dur(Date.now() / 1000 - finished)}` : 'Mai avviato'));
-  if (c.ports.length) meta.push(`Porte: ${c.ports.map(esc).join(', ')}`);
+  if (c.ports.length) meta.push(`Porte: ${c.ports.map(ctrPortHTML).join(', ')}`);
   meta.push(`Riavvio Docker: ${esc(c.restart_policy)}`);
   const memPct = c.mem_limit && c.mem_used != null ? Math.min(100, c.mem_used / c.mem_limit * 100) : 0;
   const res = run ? `<div class="ctr-res">
@@ -713,17 +737,17 @@ function renderChecks() {
     ? status('crit', `${bad} ${bad === 1 ? 'servizio non risponde' : 'servizi non rispondono'}`)
     : status('good', on ? 'Tutto raggiungibile' : 'Nessun controllo attivo')} <span class="muted" style="margin-left:8px">${up} su ${on} attivi raggiungibili</span></div>`;
   $('#chk-list').innerHTML = head + l.map((c) => `<article class="panel chk">
-    <div class="top"><div><button type="button" class="nm lnk" data-chk-open="${c.id}">${esc(c.name)}</button><div class="tg">${esc(c.target)}</div><div class="tg2">${KIND_LABEL[kindOf(c)]}, ogni ${everyText(c.interval)}</div></div>${chkStatus(c)}</div>
+    <div class="top"><div><button type="button" class="nm lnk" data-chk-open="${c.id}">${esc(c.name)}</button><div class="tg" title="${esc(c.target)}">${esc(c.target)}</div><div class="tg2">${KIND_LABEL[kindOf(c)]}, ogni ${everyText(c.interval)}</div></div>${chkStatus(c)}</div>
     <div class="vals"><div><b>${c.ok && c.ms != null ? n0.format(c.ms) + ' ms' : '-'}</b><span>Risposta</span></div>
-      <div><b>${c.uptime24h == null ? '-' : n1.format(c.uptime24h) + '%'}</b><span>Raggiungibile (24 ore)</span></div>
-      <div><b>${c.uptime7d == null ? '-' : n1.format(c.uptime7d) + '%'}</b><span>Raggiungibile (7 giorni)</span></div></div>
+      <div><b>${c.uptime24h == null ? '-' : n1.format(c.uptime24h) + '%'}</b><span>Raggiungibile, 24 ore</span></div>
+      <div><b>${c.uptime7d == null ? '-' : n1.format(c.uptime7d) + '%'}</b><span>Raggiungibile, 7 giorni</span></div></div>
     ${c.ok === false && c.err ? `<div class="muted">Ultimo errore: ${esc(c.err)}</div>` : ''}
     ${stripHTML(c.history)}
     <div class="tags">${certTag(c)}${c.opts && c.opts.public ? '<span class="tag">Nella pagina di stato</span>' : ''}</div>
     <div class="muted" style="font-size:12px">Ultimo controllo: ${c.last ? ago(c.last) : 'mai'}</div>
     <div class="acts"><button class="btn sm" data-chk-open="${c.id}">Dettagli</button><button class="btn sm" data-chk-run="${c.id}">Controlla ora</button>
       <label class="switch"><input type="checkbox" data-chk-en="${c.id}" ${c.enabled ? 'checked' : ''}><span class="track"></span><span>Attivo</span></label>
-      <span style="flex:1"></span><button class="btn sm danger" data-chk-del="${c.id}" data-n="${esc(c.name)}">Elimina</button></div>
+      <button type="button" class="icon-btn danger end" data-chk-del="${c.id}" data-n="${esc(c.name)}" aria-label="Elimina ${esc(c.name)}" title="Elimina"><svg class="ic"><use href="#i-trash"/></svg></button></div>
   </article>`).join('');
 }
 
@@ -770,7 +794,7 @@ async function loadCheckDetail() {
 }
 function openCheckDetail(id) {
   CHK.detailId = id; CHK.range = 24;
-  for (const b of $$('#cdt-range button')) b.classList.toggle('on', +b.dataset.h === 24);
+  for (const b of $$('#cdt-range button')) b.setAttribute('aria-pressed', String(+b.dataset.h === 24));
   renderCheckDetail(); $('#dlg-chk').showModal(); loadCheckDetail();
 }
 
@@ -836,6 +860,454 @@ async function submitCheck(e) {
     $('#dlg-check').close(); toast(CHK.edit != null ? 'Controllo salvato' : 'Controllo aggiunto'); await loadChecks();
     if ($('#dlg-chk').open) loadCheckDetail();
   } catch (err) { $('#chk-err').textContent = err.message; }
+}
+
+// ------------------------------------------------------------------ porte e link (Tailscale Serve e Funnel)
+const PT = { data: null, view: store.get('ptview', 'projects'), q: '', sys: store.get('ptsys', false), showHidden: false, form: null };
+const SCOPE_LABEL = { all: 'Tutte le reti', lan: 'Solo rete di casa', tailscale: 'Solo Tailscale', local: 'Solo il Raspberry' };
+const SCOPE_TIP = {
+  all: 'In ascolto su tutte le interfacce: si apre dalla rete di casa e da Tailscale',
+  lan: "In ascolto solo sull'indirizzo della rete di casa",
+  tailscale: "In ascolto solo sull'indirizzo Tailscale del Raspberry",
+  local: 'In ascolto solo su 127.0.0.1: la usano i programmi del Raspberry, dagli altri dispositivi non si apre',
+};
+// porte che di solito non sono pagine web: niente pulsante «Apri»
+const NON_HTTP = new Set([21, 22, 23, 25, 53, 67, 68, 110, 111, 123, 137, 138, 139, 143, 389, 445, 465, 514, 587, 636, 853, 993,
+  995, 1883, 1900, 2049, 3306, 3389, 5353, 5355, 5432, 5900, 6379, 8883, 11211, 27017, 41641, 51820]);
+const HTTPS_PORTS = new Set([443, 8443, 9443]);
+const isHttpUrl = (u) => /^https?:\/\/[^\s"'<>`\\]+$/i.test(u || '');
+const urlHost = (h) => (h.includes(':') && !h.startsWith('[') ? `[${h}]` : h);
+const isLoop = (a) => /^127\./.test(a) || a === '::1';
+function isTsIp(a) {
+  const m = /^100\.(\d+)\./.exec(a || '');
+  return (m && +m[1] >= 64 && +m[1] <= 127) || /^fd7a:115c:a1e0:/i.test(a || '');
+}
+function webUrl(host, port) {
+  const https = HTTPS_PORTS.has(port);
+  return `${https ? 'https' : 'http'}://${urlHost(host)}${port === (https ? 443 : 80) ? '' : ':' + port}`;
+}
+const shortUrl = (u) => (u || '').replace(/^https:\/\//, '');
+const scopeText = (e) => e.scope.map((s) => SCOPE_LABEL[s] || s).join(' e ');
+
+// link per aprire il servizio dal dispositivo da cui si usa la dashboard
+function portLink(e) {
+  if (e.url && isHttpUrl(e.url)) return e.url;
+  if (e.proto !== 'tcp' || e.state !== 'active' || NON_HTTP.has(e.port)) return null;
+  let host = null;
+  if (e.scope.includes('all')) host = location.hostname;
+  else if (e.scope.includes('tailscale')) host = e.addrs.find(isTsIp);
+  else if (e.scope.includes('lan')) host = e.addrs.find((a) => !isLoop(a) && !isTsIp(a));
+  return host ? webUrl(host, e.port) : null;
+}
+
+function ownerHTML(o) {
+  const tip = esc(o.cmd || o.detail || '');
+  if (o.kind === 'container') return `<span title="${tip}">${esc(o.name)}${o.running ? '' : ' <span class="muted">(fermo)</span>'}</span>`;
+  if (o.kind === 'service') return `<span title="${tip}">servizio ${esc(o.name)}</span>`;
+  if (o.kind === 'process') return `<span title="${tip}">${esc(o.name)}${o.user ? ` <span class="muted">di ${esc(o.user)}</span>` : ''}</span>`;
+  return `<span>${esc(o.name)}${o.guess ? ' <span class="muted">(probabile)</span>' : ''}</span>`;
+}
+function ownersHTML(e) {
+  if (e.state === 'reserved') return '<span class="muted">Riservata, ora non in uso</span>';
+  return e.owners.length ? `<span>${e.owners.map(ownerHTML).join(', ')}</span>` : '<span class="muted">Sconosciuto</span>';
+}
+function ptState(e) {
+  if (e.warnings.length) return `<span title="${esc(e.warnings.join('\n'))}">${status('warn', 'Conflitto')}</span>`;
+  if (e.state === 'active') return status('good', 'In uso');
+  return status('off', e.state === 'stopped' ? 'Container fermo' : 'Riservata');
+}
+const warnsHTML = (list) => list.map((w) => `<div class="pl-warn">${status('warn', w)}</div>`).join('');
+
+// ---- controlli del Monitor che riguardano una porta o un link
+function ptLocalHosts() {
+  const h = PT.data?.host || {};
+  const own = (PT.data?.nodes || []).filter((n) => n.source === 'host').flatMap((n) => [n.dns, ...n.ips]);
+  return new Set(['127.0.0.1', 'localhost', '::1', location.hostname, h.hostname, h.tailscale_ip, ...(h.lan || []), ...own]
+    .filter(Boolean).map((x) => String(x).toLowerCase()));
+}
+function checkFor(item) {
+  if (!CHK.loaded) return null;
+  if (item.key.startsWith('ts:')) {
+    const u = item.url.replace(/\/$/, '');
+    return CHK.data.find((c) => c.kind === 'http' && c.target.replace(/\/$/, '') === u) || null;
+  }
+  if (item.proto !== 'tcp') return null;
+  const hosts = ptLocalHosts();
+  return CHK.data.find((c) => {
+    let host, port;
+    if (c.kind === 'tcp') {
+      const i = c.target.lastIndexOf(':'); host = c.target.slice(0, i); port = +c.target.slice(i + 1);
+    } else {
+      try { const u = new URL(c.target); host = u.hostname; port = +(u.port || (u.protocol === 'https:' ? 443 : 80)); } catch { return false; }
+    }
+    return port === item.port && hosts.has(host.replace(/^\[|\]$/g, '').toLowerCase());
+  }) || null;
+}
+function monTag(item) {
+  const c = checkFor(item);
+  return c ? `<a class="tag" href="#monitor" title="Controllo «${esc(c.name)}» del Monitor">Monitor ${chkStatus(c)}</a>` : '';
+}
+
+// ---- raggruppamento per progetto e filtri
+function ptGroups(ports, serves) {
+  const g = new Map();
+  const get = (name) => {
+    const k = (name || '').trim().toLowerCase();
+    if (!g.has(k)) g.set(k, { name: name || '', ports: [], serves: [], ctrs: new Set(), kinds: new Set(), active: false, warn: 0, system: true });
+    return g.get(k);
+  };
+  for (const e of ports) {
+    const p = get(e.project);
+    p.ports.push(e); p.system = p.system && e.system; p.active = p.active || e.state === 'active'; p.warn += e.warnings.length;
+    // conta chi usa la porta adesso: un container fermo di un altro progetto che la vorrebbe resta solo un avviso
+    const busy = e.owners.some((o) => o.running);
+    for (const o of e.owners.filter((x) => x.running || !busy)) { p.kinds.add(o.kind); if (o.kind === 'container') p.ctrs.add(o.name); }
+  }
+  for (const s of serves) {
+    const p = get(s.project);
+    p.serves.push(s); p.system = false; p.active = p.active || !s.manual; p.warn += s.warnings.length;
+  }
+  return [...g.values()].sort((a, b) => (!a.name) - (!b.name) || a.system - b.system || a.name.localeCompare(b.name, 'it'));
+}
+
+function ptFilter() {
+  const d = PT.data, q = PT.q.trim().toLowerCase();
+  const match = (txt) => !q || txt.toLowerCase().includes(q);
+  const ports = d.ports.filter((e) => (PT.sys || !e.system) && (PT.showHidden || !e.hidden)
+    && match(`${e.port} ${e.proto} ${e.project || ''} ${e.owners.map((o) => o.name).join(' ')} ${e.note} ${e.addrs.join(' ')}`));
+  const serves = d.serves.filter((s) => (PT.showHidden || !s.hidden) && match(`${s.url} ${s.target} ${s.project || ''} ${s.note}`));
+  const hidden = d.ports.filter((e) => e.hidden && (PT.sys || !e.system)).length + d.serves.filter((s) => s.hidden).length;
+  return { ports, serves, hidden };
+}
+
+// ---- righe e schede
+function ptLine(e) {
+  const link = portLink(e);
+  return `<div class="pl">
+    <button type="button" class="pl-num" data-pk="${esc(e.key)}" title="Modifica la porta ${e.port}"><b>${e.port}</b><span>${e.proto}</span></button>
+    <div class="pl-info">
+      <div class="pl-line">${e.scope.length ? `<span class="tag" title="${esc(SCOPE_TIP[e.scope[0]] || '')}">${scopeText(e)}</span>` : ''}${ownersHTML(e)}</div>
+      ${monTag(e) ? `<div class="pl-tags">${monTag(e)}</div>` : ''}
+      ${e.note ? `<div class="pl-note">${esc(e.note)}</div>` : ''}${warnsHTML(e.warnings)}
+    </div>
+    <div class="pl-act">${link ? `<a class="btn sm" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Apri</a>` : ''}<button type="button" class="btn sm ghost" data-pk="${esc(e.key)}">Modifica</button></div>
+  </div>`;
+}
+
+function targetText(s) {
+  return ({ path: 'cartella ', text: 'testo fisso: ', redirect: 'reindirizza a ' }[s.kind] || '') + s.target;
+}
+function tsLine(s) {
+  const link = isHttpUrl(s.url) ? s.url : null;
+  const node = (PT.data.nodes || []).find((n) => n.id === s.node);
+  const tags = [];
+  if (s.funnel) tags.push('<span class="tag warn" title="Raggiungibile da chiunque su Internet, non solo dai tuoi dispositivi">Funnel: pubblico</span>');
+  if (s.foreground) tags.push('<span class="tag" title="Avviato con tailscale serve senza --bg: sparisce quando si chiude il comando">Temporaneo</span>');
+  if (s.manual) tags.push('<span class="tag">Inserito a mano</span>');
+  if (s.service) tags.push(`<span class="tag">${esc(s.service)}</span>`);
+  if (node && node.source === 'container') tags.push(`<span class="tag" title="Tailscale gira nel container ${esc(node.container)}">Container ${esc(node.container)}</span>`);
+  if (monTag(s)) tags.push(monTag(s));
+  const label = esc(shortUrl(s.url));
+  return `<div class="pl ts">
+    <div class="pl-num" title="Porta su Tailscale"><b>${s.port ?? ''}</b><span>${esc(s.scheme)}</span></div>
+    <div class="pl-info">
+      <div class="pl-url">${link ? `<a class="link" href="${esc(link)}" target="_blank" rel="noopener noreferrer" title="${esc(s.url)}">${label}</a>` : `<span title="${esc(s.url)}">${label}</span>`}${copyBtn(s.url)}</div>
+      ${s.target ? `<div class="pl-line muted">→ ${esc(targetText(s))}</div>` : ''}
+      ${tags.length ? `<div class="pl-tags">${tags.join('')}</div>` : ''}
+      ${s.note ? `<div class="pl-note">${esc(s.note)}</div>` : ''}${warnsHTML(s.warnings)}
+    </div>
+    <div class="pl-act"><button type="button" class="btn sm ghost" data-sk="${esc(s.key)}">Modifica</button></div>
+  </div>`;
+}
+
+function ptCard(g) {
+  const sub = [];
+  if (g.ctrs.size) sub.push(`${g.ctrs.size} container`);
+  if (g.kinds.has('service')) sub.push('servizio systemd');
+  if (g.kinds.has('process')) sub.push('programma');
+  if (g.ports.length) sub.push(`${g.ports.length} ${g.ports.length === 1 ? 'porta' : 'porte'}`);
+  if (g.serves.length) sub.push(`${g.serves.length} link Tailscale`);
+  const st = g.warn ? status('warn', g.warn === 1 ? '1 avviso' : `${g.warn} avvisi`)
+    : g.active ? status('good', 'Attivo') : status('off', g.ports.some((e) => e.state === 'stopped') ? 'Fermo' : 'Riservato');
+  return `<article class="panel prj${g.warn ? ' warn' : ''}">
+    <div class="prj-head"><div><h2 class="prj-name">${esc(g.name || 'Senza progetto')}</h2><div class="prj-sub">${esc(sub.join(' · '))}</div></div>${st}</div>
+    ${g.ports.length || g.serves.length ? `<div class="prj-list">${g.ports.map(ptLine).join('')}${g.serves.map(tsLine).join('')}</div>` : ''}
+  </article>`;
+}
+
+function ptProjects(f) {
+  const groups = ptGroups(f.ports, f.serves);
+  if (!groups.length) return `<div class="panel empty">${PT.q ? 'Nessuna porta o link corrisponde alla ricerca.' : 'Nessuna porta rilevata.'}</div>`;
+  return `<div class="prj-grid">${groups.map(ptCard).join('')}</div>`;
+}
+
+function ptTable(f) {
+  if (!f.ports.length) return `<div class="panel empty">${PT.q ? 'Nessuna porta corrisponde alla ricerca.' : 'Nessuna porta rilevata.'}</div>`;
+  const byKey = new Map(PT.data.serves.map((s) => [s.key, s]));
+  const rows = f.ports.map((e) => {
+    const link = portLink(e);
+    const ts = e.serves.map((k) => byKey.get(k)).filter(Boolean)
+      .map((s) => (isHttpUrl(s.url) ? `<a class="link" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(shortUrl(s.url))}</a>` : esc(s.url)));
+    return `<tr class="click" tabindex="0" data-pk="${esc(e.key)}"><td class="num"><b>${e.port}</b></td><td>${e.proto.toUpperCase()}</td>
+      <td class="hide-sm">${e.scope.length ? `<span title="${esc(SCOPE_TIP[e.scope[0]] || '')}">${scopeText(e)}</span>` : '<span class="muted">-</span>'}</td>
+      <td class="wrap">${e.project ? esc(e.project) : '<span class="muted">-</span>'}${e.note ? `<div class="muted small">${esc(e.note)}</div>` : ''}</td>
+      <td class="hide-sm wrap">${ownersHTML(e)}</td>
+      <td class="hide-md wrap">${ts.join('<br>') || '<span class="muted">-</span>'}</td>
+      <td>${ptState(e)}</td>
+      <td class="num">${link ? `<a class="btn sm" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Apri</a>` : ''}</td></tr>`;
+  });
+  return `<div class="panel flush"><div class="tbl-wrap"><table><thead><tr><th class="num">Porta</th><th>Prot.</th><th class="hide-sm">Raggiungibile da</th>
+    <th>Progetto</th><th class="hide-sm">Usata da</th><th class="hide-md">Tailscale</th><th>Stato</th><th><span class="sr">Apri</span></th></tr></thead>
+    <tbody>${rows.join('')}</tbody></table></div></div>`;
+}
+
+function ptTailscale(f) {
+  const d = PT.data, out = [];
+  if (!d.nodes.length) {
+    out.push(`<div class="panel"><h2>Tailscale non letto</h2><p class="muted" style="margin-bottom:0">${d.tailscale.host_socket ? '' : 'Non trovo il socket di Tailscale sul Raspberry (<code>/run/tailscale/tailscaled.sock</code>, letto attraverso la cartella <code>/host</code> del container). Controlla che Tailscale sia installato e connesso con <code>tailscale status</code>; se il socket è altrove, indicalo con <code>TAILSCALE_SOCKET</code> nel file <code>.env</code>. '}I container Tailscale (sidecar) si leggono da soli. Intanto puoi aggiungere i link a mano con <b>Aggiungi</b> → <b>Link Tailscale</b>.</p></div>`);
+  }
+  for (const err of d.tailscale.errors) out.push(`<div class="alert warn" role="alert">${status('warn', 'Tailscale')}<span>${esc(err)}</span></div>`);
+  for (const n of d.nodes) {
+    const serves = f.serves.filter((s) => s.node === n.id);
+    const funnelUsed = new Set(d.serves.filter((s) => s.node === n.id && s.funnel).map((s) => s.port));
+    const where = n.source === 'host' ? 'Tailscale sul Raspberry'
+      : `Container ${esc(n.container)}${n.project && n.project !== n.container ? `, progetto ${esc(n.project)}` : ''}${n.members.length ? `; rete condivisa con ${esc(n.members.join(', '))}` : ''}`;
+    const st = n.error ? status('warn', 'Non leggibile') : n.online ? status('good', 'Connesso') : status('off', n.state || 'Non connesso');
+    out.push(`<section class="panel prj">
+      <div class="prj-head"><div><h2 class="prj-name">${esc(n.dns || n.container || 'Tailscale')}</h2><div class="prj-sub">${where}</div></div>${st}</div>
+      ${n.error ? `<p class="muted" style="margin:0">${esc(n.error)}</p>` : `<dl class="kv">
+        <dt>Indirizzi</dt><dd>${n.ips.map((ip) => `<span class="nowrap">${esc(ip)}${copyBtn(ip)}</span>`).join(' ') || '-'}</dd>
+        <dt>Porte usate</dt><dd>${n.ports.length ? n.ports.map((p) => `<span class="tag">${p}</span>`).join(' ') : 'Nessuna: Serve non è configurato'}</dd>
+        <dt>Funnel</dt><dd>${d.funnel_ports.map((p) => `<span class="tag${funnelUsed.has(p) ? ' warn' : ''}">${p}: ${funnelUsed.has(p) ? 'pubblica' : 'libera'}</span>`).join(' ')}</dd></dl>`}
+      ${serves.length ? `<div class="prj-list">${serves.map(tsLine).join('')}</div>` : ''}
+    </section>`);
+  }
+  const manual = f.serves.filter((s) => s.manual);
+  if (manual.length) out.push(`<section class="panel prj"><div class="prj-head"><div><h2 class="prj-name">Link inseriti a mano</h2><div class="prj-sub">Altri dispositivi o configurazioni che la dashboard non legge</div></div></div><div class="prj-list">${manual.map(tsLine).join('')}</div></section>`);
+  out.push(`<p class="muted small" style="margin:0">Per pubblicare un servizio sulla tua rete Tailscale: <code>sudo tailscale serve --bg --https=8443 http://127.0.0.1:8080</code>. Con <code>tailscale funnel</code> diventa pubblico su Internet, solo sulle porte 443, 8443 e 10000.</p>`);
+  return `<div class="ts-grid">${out.join('')}</div>`;
+}
+
+function ptSummary() {
+  const d = PT.data, ports = d.ports.filter((e) => !e.hidden), serves = d.serves.filter((s) => !s.hidden);
+  const act = ports.filter((e) => e.state === 'active' && !e.system);
+  const groups = ptGroups(ports.filter((e) => !e.system), serves).filter((g) => g.name);
+  const warn = ports.reduce((n, e) => n + e.warnings.length, 0) + serves.reduce((n, s) => n + s.warnings.length, 0);
+  const funnel = serves.filter((s) => s.funnel).length;
+  const tiles = [
+    ['Porte in uso', act.length, `${act.filter((e) => e.proto === 'tcp').length} TCP, ${act.filter((e) => e.proto === 'udp').length} UDP, escluse quelle di sistema`, ''],
+    ['Progetti', groups.length, `${groups.filter((g) => g.active).length} attivi`, ''],
+    ['Link Tailscale', serves.length, funnel ? `${funnel} ${funnel === 1 ? 'pubblico' : 'pubblici'} con Funnel` : d.nodes.length ? 'Nessuno pubblico su Internet' : 'Tailscale non letto', ''],
+    ['Avvisi', warn, warn ? 'Porte contese o link senza servizio' : 'Nessun conflitto', warn ? status('warn', 'Da vedere') : status('good', 'Tutto a posto')],
+  ];
+  $('#pt-sum').innerHTML = tiles.map(([l, v, s, st]) => `<div class="panel tile"><div class="lab"><span>${l}</span>${st}</div><div class="val">${v}</div><div class="sub">${esc(s)}</div></div>`).join('');
+  return warn;
+}
+
+function renderPorts() {
+  const d = PT.data;
+  if (!d) return;
+  const warn = ptSummary();
+  for (const el of [$('#nav-pt'), $('#more-pt')]) { el.textContent = warn ? `${warn} ${warn === 1 ? 'avviso' : 'avvisi'}` : ''; el.classList.toggle('bad', warn > 0); }
+  if (S.tab !== 'porte') return;
+  $$('#pt-view button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === PT.view)));
+  $('#pt-n-ts').textContent = d.serves.length || '';
+  const msgs = [];
+  if (!d.docker.available) msgs.push(`<div class="alert warn" role="alert">${status('warn', 'Docker non disponibile')}<span>Le porte dei container fermi non compaiono. ${esc(d.docker.error || '')}</span></div>`);
+  if (d.unknown_owners) {
+    const fix = d.ptrace
+      ? 'Il permesso SYS_PTRACE c\'è già: di solito lo blocca AppArmor. Aggiungi <code>security_opt: [apparmor:unconfined]</code> al servizio in <code>docker-compose.yml</code>'
+      : 'Aggiungi <code>cap_add: [SYS_PTRACE]</code> al servizio in <code>docker-compose.yml</code>';
+    msgs.push(`<div class="alert info">${status('off', 'Processi non visibili')}<span>${d.unknown_owners} ${d.unknown_owners === 1 ? 'porta è usata da un processo' : 'porte sono usate da processi'} che la dashboard non può vedere. ${fix} e ricrea il container (<code>docker compose up -d</code>).</span></div>`);
+  }
+  $('#pt-msg').innerHTML = msgs.length ? `<div class="pt-msgs">${msgs.join('')}</div>` : '';
+  const names = [...new Set([...d.ports, ...d.serves].map((x) => x.project).filter((p) => p && p !== 'Sistema'))].sort((a, b) => a.localeCompare(b, 'it'));
+  $('#pt-projects').innerHTML = names.map((n) => `<option value="${esc(n)}"></option>`).join('');
+  const f = ptFilter();
+  const body = PT.view === 'ports' ? ptTable(f) : PT.view === 'tailscale' ? ptTailscale(f) : ptProjects(f);
+  const foot = f.hidden ? `<p class="muted pt-foot">${f.hidden} ${f.hidden === 1 ? 'voce nascosta' : 'voci nascoste'}. <button type="button" class="linkbtn" id="pt-show-hidden">${PT.showHidden ? 'Non mostrarle' : 'Mostrale'}</button></p>` : '';
+  $('#pt-body').innerHTML = body + foot;
+}
+
+async function loadPorts(force = false) {
+  try {
+    PT.data = await api('/api/ports' + (force ? '?refresh=1' : ''));
+  } catch (e) {
+    if (!PT.data) $('#pt-body').innerHTML = `<div class="panel empty">${esc(e.message)}</div>`;
+    return;
+  }
+  renderPorts();
+}
+
+// ---- finestra per aggiungere e modificare
+const ptItem = (key) => (key.startsWith('ts:') ? PT.data.serves : PT.data.ports).find((x) => x.key === key) || null;
+
+function ptSyncForm() {
+  const F = PT.form;
+  const tokens = new Set([F.type, F.mode, ...(F.manual ? ['manual'] : [])]);
+  for (const el of $$('#pf-form [data-for]')) el.hidden = !el.dataset.for.split(' ').every((t) => tokens.has(t));
+  $$('#pf-type button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.t === F.type)));
+  $('#pf-type').hidden = F.mode !== 'new';
+  if (F.type === 'port' && F.mode === 'new') ptFreeInfo();
+}
+
+function ptOpenForm(type, item = null, port = null) {
+  $('#pf-form').reset(); $('#pf-err').textContent = '';
+  const isTs = type === 'ts';
+  PT.form = { type, item, mode: item ? 'edit' : 'new', manual: isTs && (!item || item.manual) };
+  const auto = $('#pf-auto');
+  auto.hidden = !item;
+  if (!item) {
+    $('#pf-title').textContent = 'Aggiungi';
+    if (port) $('#pf-port').value = port;
+  } else if (isTs) {
+    $('#pf-title').textContent = shortUrl(item.url);
+    auto.innerHTML = item.manual ? '<div>Link inserito a mano.</div>'
+      : `<div>Letto da Tailscale${item.node_dns ? ` (${esc(item.node_dns)})` : ''}: porta ${item.port}${item.funnel ? ', pubblico con Funnel' : ''}.</div>${item.target ? `<div class="muted">Porta a ${esc(targetText(item))}</div>` : ''}${item.auto_project ? `<div class="muted">Progetto rilevato: ${esc(item.auto_project)}</div>` : ''}`;
+    $('#pf-tsurl').value = item.url; $('#pf-target').value = item.target || ''; $('#pf-funnel').checked = !!item.funnel;
+  } else {
+    $('#pf-title').textContent = `Porta ${item.port} ${item.proto.toUpperCase()}`;
+    auto.innerHTML = `<div>${item.state === 'reserved' ? 'Riservata a mano, ora non è in uso.' : `Usata da ${ownersHTML(item)}${item.scope.length ? `, ${scopeText(item).toLowerCase()}` : ''}.`}</div>`
+      + (item.auto_project ? `<div class="muted">Progetto rilevato: ${esc(item.auto_project)}</div>` : '') + warnsHTML(item.warnings);
+    $('#pf-link').value = item.url || ''; $('#pf-manual').checked = !!item.manual;
+  }
+  if (item) {
+    $('#pf-project').value = item.project || ''; $('#pf-project').placeholder = item.auto_project || 'Es. Immich';
+    $('#pf-note').value = item.note || ''; $('#pf-hidden').checked = !!item.hidden;
+    const removable = isTs ? item.manual : item.state === 'reserved' && item.manual;
+    $('#pf-del').textContent = removable ? 'Elimina' : 'Ripristina dati automatici';
+    $('#pf-del').dataset.removable = removable ? '1' : '';
+    $('#pf-copy').disabled = !(isTs || portLink(item));
+    $('#pf-monitor').disabled = !!checkFor(item) || (!isTs && item.proto !== 'tcp');
+    $('#pf-monitor').textContent = checkFor(item) ? 'Già nel Monitor' : 'Aggiungi al Monitor';
+  }
+  ptSyncForm();
+  if (item && !item.user) $('#pf-del').hidden = true;       // niente di scritto a mano da cancellare
+  $('#dlg-port').showModal();
+  // sul telefono niente tastiera aperta subito: coprirebbe il riepilogo della porta
+  if (matchMedia('(pointer: coarse)').matches) document.activeElement?.blur();
+  else (item || type === 'ts' || port ? $('#pf-project') : $('#pf-port')).focus();
+}
+
+function ptUsedPorts(proto) {
+  const used = new Set(PT.data.ports.filter((e) => e.proto === proto).map((e) => e.port));
+  if (proto === 'tcp') PT.data.serves.forEach((s) => s.local_port && used.add(s.local_port));   // destinazioni di Tailscale Serve
+  return used;
+}
+function ptSuggest(from, proto) {
+  const used = ptUsedPorts(proto);
+  for (let p = Math.max(1024, from || 8000); p <= 65535; p++) if (!used.has(p)) return p;
+  return null;
+}
+function ptFreeInfo() {
+  const el = $('#pf-free'), port = Number($('#pf-port').value), proto = $('#pf-proto').value;
+  if (!$('#pf-port').value) { el.innerHTML = ''; return; }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) { el.innerHTML = status('crit', 'Porta non valida: da 1 a 65535'); return; }
+  const e = PT.data.ports.find((x) => x.proto === proto && x.port === port);
+  const target = proto === 'tcp' && PT.data.serves.find((s) => s.local_port === port);
+  if (e && e.state === 'reserved') el.innerHTML = status('warn', `Già riservata a «${e.project}»`);
+  else if (e) {
+    const now = e.owners.filter((o) => o.running), names = (list) => list.map((o) => `«${o.name}»`).join(', ');
+    el.innerHTML = status('warn', now.length || !e.owners.length ? `Già usata da ${names(now) || 'un processo'}`
+      : `Assegnata a ${names(e.owners)}, ora fermo: se riparte la vuole`);
+  }
+  else if (target) el.innerHTML = status('warn', `Libera, ma ${shortUrl(target.url)} di Tailscale punta qui`);
+  else el.innerHTML = status('good', port < 1024 ? 'Libera (sotto la 1024 il programma deve partire come root)' : 'Libera');
+}
+
+async function ptSubmit(ev) {
+  ev.preventDefault(); $('#pf-err').textContent = '';
+  const F = PT.form, it = F.item;
+  const project = $('#pf-project').value.trim(), note = $('#pf-note').value.trim();
+  // lo stesso nome rilevato in automatico non serve salvarlo: così segue i cambi del progetto
+  const named = it && project === (it.auto_project || '') ? '' : project;
+  let body;
+  try {
+    if (F.type === 'port') {
+      if (F.mode === 'new') {
+        const port = Number($('#pf-port').value);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Indica una porta tra 1 e 65535');
+        if (!project) throw new Error('Indica il nome del progetto');
+        body = { key: `port:${$('#pf-proto').value}/${port}`, project, note, url: $('#pf-link').value.trim(), manual: true };
+      } else {
+        const manual = $('#pf-manual').checked;
+        body = { key: it.key, project: manual ? project : named, note, url: $('#pf-link').value.trim(), manual, hidden: $('#pf-hidden').checked };
+        if (manual && !project) throw new Error('Una porta riservata ha bisogno del nome del progetto');
+      }
+    } else if (F.manual) {
+      const url = $('#pf-tsurl').value.trim();
+      if (!url) throw new Error("Indica l'indirizzo del link");
+      if (!project) throw new Error('Indica il nome del progetto');
+      body = { key: 'ts:' + url, project, note, target: $('#pf-target').value.trim(), funnel: $('#pf-funnel').checked, manual: true,
+        hidden: F.mode === 'edit' && $('#pf-hidden').checked };
+    } else {
+      body = { key: it.key, project: named, note, hidden: $('#pf-hidden').checked };
+    }
+    await api('/api/ports/user', { method: 'PUT', body });
+    if (it && it.manual && it.key !== body.key) await api('/api/ports/user?key=' + encodeURIComponent(it.key), { method: 'DELETE' }).catch(() => {});
+    $('#dlg-port').close(); toast('Salvato'); await loadPorts();
+  } catch (e) { $('#pf-err').textContent = e.message; }
+}
+
+async function ptDelete() {
+  const it = PT.form?.item;
+  if (!it) return;
+  const removable = !!$('#pf-del').dataset.removable;
+  const ok = await confirmDialog(removable
+    ? { title: 'Eliminare questa voce?', text: 'La voce inserita a mano viene cancellata.', danger: true, okLabel: 'Elimina' }
+    : { title: 'Ripristinare i dati automatici?', text: 'Nome del progetto, nota e link scritti da te vengono dimenticati.', okLabel: 'Ripristina' });
+  if (!ok) return;
+  try {
+    await api('/api/ports/user?key=' + encodeURIComponent(it.key), { method: 'DELETE' });
+    $('#dlg-port').close(); toast(removable ? 'Eliminato' : 'Dati automatici ripristinati'); await loadPorts();
+  } catch (e) { $('#pf-err').textContent = e.message; }
+}
+
+function ptToMonitor() {
+  const it = PT.form?.item;
+  if (!it) return;
+  let preset;
+  const name = (s) => s.slice(0, 40);
+  if (it.key.startsWith('ts:')) {
+    preset = isHttpUrl(it.url) ? { n: name(it.project || shortUrl(it.url)), k: 'http', t: it.url }
+      : { n: name(it.project || 'Tailscale'), k: 'tcp', t: `${it.node_dns}:${it.port}` };
+  } else {
+    const host = it.scope.includes('all') || it.scope.includes('local') || !it.scope.length ? '127.0.0.1' : (it.addrs.find((a) => !isLoop(a)) || '127.0.0.1');
+    const web = portLink(it) && !HTTPS_PORTS.has(it.port);
+    preset = { n: name(`${it.project || 'Porta'} ${it.port}`), k: web ? 'http' : 'tcp', t: web ? `http://${urlHost(host)}:${it.port}` : `${urlHost(host)}:${it.port}` };
+  }
+  $('#dlg-port').close();
+  openCheckForm(preset);
+}
+
+function bindPorts() {
+  $$('#pt-view button').forEach((b) => (b.onclick = () => { PT.view = b.dataset.v; store.set('ptview', PT.view); renderPorts(); }));
+  let qt; $('#pt-q').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { PT.q = e.target.value; renderPorts(); }, 150); };
+  $('#pt-sys').checked = PT.sys;
+  $('#pt-sys').onchange = (e) => { PT.sys = e.target.checked; store.set('ptsys', PT.sys); renderPorts(); };
+  $('#pt-add').onclick = () => PT.data && ptOpenForm(PT.view === 'tailscale' ? 'ts' : 'port');
+  $('#pt-free').onclick = () => PT.data && ptOpenForm('port', null, ptSuggest(8000, 'tcp'));
+  const open = (e) => {
+    if (e.target.closest('a, [data-copy]')) return;
+    if (e.target.closest('#pt-show-hidden')) { PT.showHidden = !PT.showHidden; renderPorts(); return; }
+    const el = e.target.closest('[data-pk], [data-sk]');
+    const it = el && ptItem(el.dataset.pk || el.dataset.sk);
+    if (it) ptOpenForm(it.key.startsWith('ts:') ? 'ts' : 'port', it);
+  };
+  $('#pt-body').onclick = open;
+  $('#pt-body').onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-pk]')) { e.preventDefault(); open(e); } };
+  $$('#pf-type button').forEach((b) => (b.onclick = () => { PT.form.type = b.dataset.t; PT.form.manual = b.dataset.t === 'ts'; ptSyncForm(); }));
+  $('#pf-port').oninput = ptFreeInfo; $('#pf-proto').onchange = ptFreeInfo;
+  $('#pf-suggest').onclick = () => {
+    const p = ptSuggest(Number($('#pf-port').value) || 8000, $('#pf-proto').value);
+    if (p) { $('#pf-port').value = p; ptFreeInfo(); }
+  };
+  $('#pf-form').onsubmit = ptSubmit;
+  $('#pf-cancel').onclick = () => $('#dlg-port').close();
+  $('#pf-del').onclick = ptDelete;
+  $('#pf-monitor').onclick = ptToMonitor;
+  $('#pf-copy').onclick = () => { const it = PT.form?.item; if (it) copyText(it.key.startsWith('ts:') ? it.url : portLink(it)); };
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-copy]'); if (b) copyText(b.dataset.copy); });
 }
 
 // ------------------------------------------------------------------ sistema
@@ -1022,7 +1494,7 @@ function bind() {
   $('#dlg-chk').addEventListener('close', () => { if (cdtChart) { cdtChart.destroy(); cdtChart = null; } CHK.detailId = null; });
   $('#cdt-range').onclick = (e) => {
     const b = e.target.closest('button[data-h]'); if (!b) return;
-    CHK.range = +b.dataset.h; for (const x of $$('#cdt-range button')) x.classList.toggle('on', x === b);
+    CHK.range = +b.dataset.h; for (const x of $$('#cdt-range button')) x.setAttribute('aria-pressed', String(x === b));
     renderCheckDetail(); loadCheckDetail();
   };
   $('#cdt-edit').onclick = () => { const c = CHK.data.find((x) => x.id === CHK.detailId); if (c) openCheckForm(null, c); };
@@ -1041,6 +1513,7 @@ function bind() {
     await api(`/api/checks/${i.dataset.chkEn}/enabled`, { method: 'POST', body: { enabled: i.checked } }).catch((x) => toast(x.message, true)); loadChecks();
   };
 
+  bindPorts();
   $('#alert-form').onsubmit = saveAlerts;
   $('#wh-test').onclick = () => api('/api/settings/test-webhook', { method: 'POST' }).then(() => toast('Messaggio inviato')).catch((e) => toast(e.message, true));
   $('#tg-test').onclick = () => api('/api/settings/test-telegram', { method: 'POST' }).then(() => toast('Messaggio inviato')).catch((e) => toast(e.message, true));
@@ -1061,6 +1534,8 @@ async function boot() {
   enter.processi = () => loadProcesses().catch((e) => toast(e.message, true));
   enter.container = () => loadContainers();
   enter.monitor = () => loadChecks();
+  // i dati arrivano dal ciclo periodico (parte subito entrando nella sezione)
+  enter.porte = () => { if (PT.data) renderPorts(); if (!CHK.loaded) loadChecks().then(renderPorts); };
   enter.sistema = () => loadSystem().catch((e) => toast(e.message, true));
   enter.eventi = () => loadEvents().catch((e) => toast(e.message, true));
   enter.panoramica = () => { updateLiveCharts(); loadTop().catch(() => {}); };
@@ -1070,6 +1545,7 @@ async function boot() {
   every(3000, 'processi', loadProcesses);
   every(5000, 'container', () => loadContainers());
   every(10000, 'monitor', loadChecks);
+  every(15000, 'porte', loadPorts);
   every(15000, 'sistema', loadSystem);
   every(10000, 'eventi', loadEvents);
   every(5000, ['panoramica', 'schermo'], loadTop);

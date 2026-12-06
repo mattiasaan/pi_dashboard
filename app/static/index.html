@@ -27,6 +27,9 @@
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 9a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8z"/><path d="M10 21a2 2 0 0 0 4 0"/></symbol>
     <symbol id="i-screen" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M8 21h8M12 16.5V21"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g></symbol>
+    <symbol id="i-ports" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 19v-4h8v4M9 9v2M12 9v2M15 9v2"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></symbol>
   </defs>
 </svg>
 
@@ -38,6 +41,7 @@
       <a href="#storico" data-tab="storico"><svg class="ic"><use href="#i-history"/></svg><span class="lb">Storico</span></a>
       <a href="#processi" data-tab="processi"><svg class="ic"><use href="#i-proc"/></svg><span class="lb">Processi</span></a>
       <a href="#container" data-tab="container"><svg class="ic"><use href="#i-box"/></svg><span class="lb">Container</span><span class="count" id="nav-ctr"></span></a>
+      <a href="#porte" data-tab="porte"><svg class="ic"><use href="#i-ports"/></svg><span class="lb">Porte</span><span class="count" id="nav-pt"></span></a>
       <a href="#monitor" data-tab="monitor"><svg class="ic"><use href="#i-pulse"/></svg><span class="lb">Monitor</span><span class="count" id="nav-mon"></span></a>
       <a href="#sistema" data-tab="sistema"><svg class="ic"><use href="#i-gear"/></svg><span class="lb">Sistema</span></a>
       <a href="#eventi" data-tab="eventi"><svg class="ic"><use href="#i-bell"/></svg><span class="lb">Eventi</span></a>
@@ -150,6 +154,28 @@
       <div id="c-list"></div>
     </section>
 
+    <!-- PORTE -->
+    <section class="tab" id="tab-porte" hidden>
+      <h1>Porte e link</h1>
+      <p class="lead">Le porte usate sul Raspberry dai tuoi progetti e i link di Tailscale Serve e Funnel. Quasi tutto si rileva da solo: aggiungi tu i nomi dei progetti, le note, le porte riservate e i link che non si possono leggere.</p>
+      <div id="pt-msg"></div>
+      <div class="grid g4" id="pt-sum"></div>
+      <div class="toolbar mt">
+        <div class="seg scroll" id="pt-view" role="group" aria-label="Vista">
+          <button type="button" data-v="projects" aria-pressed="true">Per progetto</button>
+          <button type="button" data-v="ports" aria-pressed="false">Tutte le porte</button>
+          <button type="button" data-v="tailscale" aria-pressed="false">Tailscale <span class="n" id="pt-n-ts"></span></button>
+        </div>
+        <input type="search" id="pt-q" placeholder="Cerca porta, progetto o link" aria-label="Cerca porte e link" class="grow-min">
+        <label class="switch"><input type="checkbox" id="pt-sys"><span class="track"></span><span>Porte di sistema</span></label>
+        <span class="grow"></span>
+        <button class="btn" id="pt-free" type="button">Trova porta libera</button>
+        <button class="btn primary" id="pt-add" type="button">Aggiungi</button>
+      </div>
+      <div id="pt-body"><div class="panel empty">Caricamento…</div></div>
+      <datalist id="pt-projects"></datalist>
+    </section>
+
     <!-- MONITOR -->
     <section class="tab" id="tab-monitor" hidden>
       <h1>Monitor</h1>
@@ -162,7 +188,7 @@
     <section class="tab" id="tab-sistema" hidden>
       <h1>Sistema</h1>
       <p class="lead">Informazioni sul Raspberry, alimentazione, dischi, rete e impostazioni.</p>
-      <div class="grid g2">
+      <div class="masonry">
         <div class="panel"><div class="panel-head"><h2>Dispositivo</h2></div><dl class="kv" id="sys-info"></dl></div>
         <div class="panel"><div class="panel-head"><h2>Alimentazione e frequenza</h2></div><div class="rows" id="sys-pi"></div></div>
         <div class="panel"><div class="panel-head"><h2>Dischi</h2></div><div class="rows" id="sys-disks"></div><p class="muted forecast" id="sys-forecast"></p></div>
@@ -258,6 +284,7 @@
 <dialog id="dlg-more" class="sheet">
   <h2>Altre sezioni</h2>
   <nav class="more-list" aria-label="Altre sezioni">
+    <a href="#porte" data-tab="porte"><svg class="ic"><use href="#i-ports"/></svg>Porte e link<span class="count" id="more-pt"></span></a>
     <a href="#monitor" data-tab="monitor"><svg class="ic"><use href="#i-pulse"/></svg>Monitor<span class="count" id="more-mon"></span></a>
     <a href="#sistema" data-tab="sistema"><svg class="ic"><use href="#i-gear"/></svg>Sistema</a>
     <a href="#eventi" data-tab="eventi"><svg class="ic"><use href="#i-bell"/></svg>Eventi</a>
@@ -331,12 +358,43 @@
   <div class="muted" id="cdt-sub" style="word-break:break-all"></div>
   <div class="chk"><div class="vals" id="cdt-vals" style="margin:14px 0"></div></div>
   <div class="panel-head"><h2>Tempo di risposta</h2>
-    <div class="seg" id="cdt-range" role="group" aria-label="Intervallo"><button type="button" data-h="1">1 ora</button><button type="button" data-h="24" class="on">24 ore</button><button type="button" data-h="168">7 giorni</button></div></div>
+    <div class="seg" id="cdt-range" role="group" aria-label="Intervallo"><button type="button" data-h="1" aria-pressed="false">1 ora</button><button type="button" data-h="24" aria-pressed="true">24 ore</button><button type="button" data-h="168" aria-pressed="false">7 giorni</button></div></div>
   <div class="chart-box"><canvas id="cdt-chart" role="img" aria-label="Tempo di risposta"></canvas></div>
   <h2 style="margin-top:18px">Interruzioni</h2>
   <div id="cdt-inc" class="rows"></div>
   <div class="actions wrap"><button class="btn" id="cdt-edit" type="button">Modifica</button><button class="btn" id="cdt-run" type="button">Controlla ora</button></div>
 </dialog>
+
+<dialog id="dlg-port" class="sheet"><form id="pf-form" method="dialog" novalidate>
+  <h2 id="pf-title">Aggiungi</h2>
+  <div class="seg" id="pf-type" role="group" aria-label="Cosa vuoi aggiungere">
+    <button type="button" data-t="port" aria-pressed="true">Porta sul Raspberry</button>
+    <button type="button" data-t="ts" aria-pressed="false">Link Tailscale</button>
+  </div>
+  <div class="pf-auto" id="pf-auto" hidden></div>
+  <div class="field mt"><label for="pf-project">Progetto</label><input id="pf-project" type="text" maxlength="60" list="pt-projects" autocomplete="off" placeholder="Es. Immich"></div>
+  <div class="form-grid" data-for="port new">
+    <div class="field"><label for="pf-port">Porta</label><input id="pf-port" type="number" inputmode="numeric" min="1" max="65535" placeholder="8080"></div>
+    <div class="field"><label for="pf-proto">Protocollo</label><select id="pf-proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select></div>
+  </div>
+  <div class="pf-free" data-for="port new"><span id="pf-free" aria-live="polite"></span><button class="btn sm" type="button" id="pf-suggest">Suggerisci una porta libera</button></div>
+  <div class="field" data-for="ts manual"><label for="pf-tsurl">Indirizzo del link</label><input id="pf-tsurl" type="text" maxlength="300" placeholder="https://raspberrypi.tail1234.ts.net:8443" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+  <div class="field" data-for="ts manual"><label for="pf-target">Dove porta (facoltativo)</label><input id="pf-target" type="text" maxlength="200" placeholder="http://127.0.0.1:8080" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+  <div class="field" data-for="port"><label for="pf-link">Link da aprire (facoltativo)</label><input id="pf-link" type="text" maxlength="300" placeholder="http://raspberrypi.local:8080" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+  <div class="field"><label for="pf-note">Nota</label><textarea id="pf-note" rows="2" maxlength="300" placeholder="Facoltativa"></textarea></div>
+  <label class="switch" data-for="ts manual"><input type="checkbox" id="pf-funnel"><span class="track"></span><span>Pubblico su Internet (Funnel)</span></label>
+  <label class="switch" data-for="port edit"><input type="checkbox" id="pf-manual"><span class="track"></span><span>Riservata: mostrala anche quando non è in uso</span></label>
+  <label class="switch" data-for="edit"><input type="checkbox" id="pf-hidden"><span class="track"></span><span>Nascondi dalla lista</span></label>
+  <p class="err" id="pf-err" role="alert"></p>
+  <div class="actions wrap">
+    <button class="btn" type="button" id="pf-monitor" data-for="edit">Aggiungi al Monitor</button>
+    <button class="btn" type="button" id="pf-copy" data-for="edit">Copia indirizzo</button>
+    <button class="btn danger" type="button" id="pf-del" data-for="edit">Elimina</button>
+    <span class="grow"></span>
+    <button class="btn" type="button" id="pf-cancel">Annulla</button>
+    <button class="btn primary" type="submit" id="pf-save">Salva</button>
+  </div>
+</form></dialog>
 
 <script src="/static/vendor/chart.umd.js"></script>
 <script src="/static/app.js"></script>

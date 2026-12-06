@@ -1,4 +1,5 @@
 """Gestione container Docker tramite /var/run/docker.sock."""
+import json
 import os
 import re
 import threading
@@ -111,7 +112,9 @@ def _ports(c) -> list[str]:
     out = []
     for cport, binds in (c.attrs.get("NetworkSettings", {}).get("Ports") or {}).items():
         for b in binds or []:
-            out.append(f"{b['HostPort']}→{cport}")
+            # una porta legata solo al Pi stesso porta l'indirizzo davanti: dagli altri dispositivi non si apre
+            local = "127.0.0.1:" if b.get("HostIp") in ("127.0.0.1", "::1") else ""
+            out.append(f"{local}{b['HostPort']}→{cport}")
     return sorted(set(out))
 
 
@@ -256,6 +259,72 @@ def usage() -> dict:
         "build_cache": {"count": len(cache), "size": sum(pos(b.get("Size")) for b in cache),
                         "reclaimable": sum(pos(b.get("Size")) for b in cache if not b.get("InUse"))},
     }
+
+
+def _split_port(spec: str) -> tuple[int | None, str]:
+    """'80/tcp' -> (80, 'tcp')"""
+    num, _, proto = (spec or "").partition("/")
+    return (int(num) if num.isdigit() else None), (proto or "tcp")
+
+
+def _is_tailscale_image(image: str) -> bool:
+    """tailscale/tailscale, ghcr.io/tailscale/tailscale:v1.80, tailscale/tailscale@sha256:..."""
+    last = (image or "").split("@", 1)[0].rsplit("/", 1)[-1]
+    return last.split(":", 1)[0] == "tailscale"
+
+
+def port_bindings() -> list[dict]:
+    """Porte dell'host usate da ogni container, anche fermo (al prossimo avvio serviranno di nuovo).
+    Per i container con rete host, che non pubblicano porte, quelle dichiarate dall'immagine (EXPOSE)."""
+    try:
+        containers = client().containers.list(all=True)
+    except DockerException as e:
+        raise DockerUnavailable(str(e)) from e
+    out = []
+    for c in containers:
+        a = c.attrs
+        host, cfg = a.get("HostConfig") or {}, a.get("Config") or {}
+        running = c.status == "running"
+        # in esecuzione: le porte reali; fermo: quelle configurate, che userà quando riparte
+        src = (a.get("NetworkSettings") or {}).get("Ports") if running else host.get("PortBindings")
+        binds = []
+        for cport, lst in (src or {}).items():
+            num, proto = _split_port(cport)
+            for b in lst or []:
+                hp = str((b or {}).get("HostPort") or "")
+                if hp.isdigit():
+                    binds.append({"host_ip": b.get("HostIp") or "", "host_port": int(hp), "container_port": num, "proto": proto})
+        mode = host.get("NetworkMode") or ""
+        exposed = []
+        if mode == "host":
+            for spec in cfg.get("ExposedPorts") or {}:
+                num, proto = _split_port(spec)
+                if num:
+                    exposed.append({"port": num, "proto": proto})
+        image = cfg.get("Image") or ""
+        ts_socket = next((e.split("=", 1)[1] for e in cfg.get("Env") or [] if e.startswith("TS_SOCKET=")), "")
+        labels = c.labels or {}
+        out.append({"id": c.id, "name": c.name, "status": c.status, "image": image,
+                    "project": labels.get("com.docker.compose.project"), "service": labels.get("com.docker.compose.service"),
+                    "network_mode": mode, "bindings": binds, "exposed": exposed, "is_self": _is_self(c),
+                    # container Tailscale "sidecar": il socket di tailscaled è /tmp/tailscaled.sock se non è indicato altro
+                    "tailscale": _is_tailscale_image(image), "ts_socket": ts_socket or "/tmp/tailscaled.sock"})
+    return out
+
+
+def exec_json(name: str, cmd: list[str]):
+    """Esegue un comando di sola lettura nel container e ne interpreta l'uscita come JSON."""
+    c = _get(name)
+    try:
+        r = c.exec_run(cmd, stdout=True, stderr=False)
+    except APIError as e:
+        raise RuntimeError(e.explanation or str(e)) from e
+    except DockerException as e:
+        raise DockerUnavailable(str(e)) from e
+    if r.exit_code != 0:
+        raise RuntimeError(f"Il comando è terminato con il codice {r.exit_code}")
+    text = (r.output or b"").decode("utf-8", errors="replace").strip()
+    return json.loads(text) if text else None
 
 
 def prune(what: str) -> dict:
