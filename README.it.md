@@ -8,7 +8,9 @@ Dashboard web scura e minimale per controllare un Raspberry Pi dal browser, in u
 
 **Panoramica** (aggiornata ogni 2 secondi): CPU totale e per core, frequenza, memoria e swap, temperatura, disco, rete, I/O del disco, carico medio, tempo di accensione, sparkline.
 
-**Storico**: grafici da 1 ora a 30 giorni di CPU, memoria, temperatura, rete, I/O, carico, frequenza e spazio disco, con media, minimo e massimo e download in CSV. I periodi senza dati (Pi spento) appaiono come interruzioni.
+**Storico**: grafici da 1 ora a 30 giorni di CPU, memoria, temperatura, velocità della ventola, rete, I/O, carico, frequenza e spazio disco, con media, minimo e massimo e download in CSV. I periodi senza dati (Pi spento) appaiono come interruzioni.
+
+**Episodi di carico** (nello Storico): quando CPU o memoria restano oltre l'85% per almeno 10 minuti la dashboard lo registra con inizio, fine, media, picco e i processi che lo causavano (CPU in core, memoria usata, comando, container o servizio systemd). Gli episodi si vedono come fasce arancioni nei grafici e finiscono anche negli Eventi; un episodio interrotto da un riavvio (per esempio per la memoria esaurita) resta registrato. Soglie e durata si cambiano da **Sistema**; si conservano 90 giorni.
 
 **Processi**: ricerca, ordinamento, raggruppamento per nome, dettagli (comando, utente, memoria, file aperti, porte in ascolto), Termina, Forza arresto, Pausa e Riprendi. PID 1 e la dashboard stessa sono protetti.
 
@@ -28,7 +30,7 @@ Dashboard web scura e minimale per controllare un Raspberry Pi dal browser, in u
 
 **Sistema**: modello, sistema, alimentazione (sotto-tensione e throttling), velocità della ventola (Pi 5), dischi con **previsione di quando si riempiono**, rete, copia di backup del database, riavvio e spegnimento (chiedono di nuovo la password), soglie degli avvisi.
 
-**Avvisi**: temperatura, CPU, memoria, disco, sotto-tensione, throttling, container che si fermano o diventano "unhealthy", controlli del Monitor che non rispondono. In dashboard, su Telegram e/o su un webhook (ntfy, Discord, Slack, Home Assistant). Scattano solo se la condizione dura abbastanza e segnalano anche il rientro.
+**Avvisi**: temperatura, CPU, memoria, disco, sotto-tensione, throttling, container che si fermano o diventano "unhealthy", controlli del Monitor che non rispondono o diventano lenti. In dashboard, su Telegram e/o su un webhook (ntfy, Discord, Slack, Home Assistant). Scattano solo se la condizione dura abbastanza e segnalano anche il rientro.
 
 **Ogni schermo**: telefono (barra in basso), tablet (barra laterale con icone), computer (barra laterale completa). Installabile come app (serve HTTPS).
 
@@ -122,6 +124,11 @@ Opzioni (in *Opzioni avanzate*): codici HTTP accettati (predefinito `200-399`, p
 - Dopo un errore il controllo si ripete dopo 30 secondi invece di aspettare l'intervallo intero: un guasto vero si conferma presto, un singhiozzo si scarta presto.
 - Ogni controllo conserva tempo di risposta, disponibilità a 24 ore e 7 giorni e l'elenco delle interruzioni (inizio, durata, errore) per 90 giorni. Tocca un controllo per vedere il grafico.
 - Un avviso quando va giù e uno, con la durata, quando torna.
+- **Progetti**: dai lo stesso progetto ai controlli di un tuo sito (API, pagina, database): stanno insieme, con lo stato del progetto in alto. Filtri *Con problemi* e *In pausa*, ricerca e i problemi sempre in cima.
+- **Lento**: con una soglia in millisecondi il controllo diventa «Lento» quando la risposta la supera tante volte di fila quanti gli errori che fanno scattare l'avviso; un avviso quando succede e uno quando torna in tempo.
+- **Manutenzione**: durante un aggiornamento sospendi un controllo, o tutto un progetto, per 15 minuti, 1 ora, 4 ore o 24 ore. Niente controlli, niente avvisi e niente interruzioni registrate; alla fine riparte da solo (o con *Riprendi*). Nella pagina di stato appare «In manutenzione».
+- **Avvisi silenziati** per singolo controllo: restano negli Eventi ma non vanno su Telegram né al webhook.
+- *Controlla tutti ora* e *Duplica* (nel dettaglio) per creare in fretta controlli simili.
 
 **Pagina di stato** (facoltativa). Con `STATUS_PAGE=true`, `/status` mostra una pagina di sola lettura con i controlli marcati come pubblici: nome, stato, disponibilità, una piccola cronologia. Senza login e senza indirizzi, ma raggiungibile solo da `ALLOWED_NETWORKS`.
 
@@ -197,7 +204,7 @@ Il `docker-compose.yml` dà al container `network_mode: host` e `pid: host` (per
 
 Riavvio e spegnimento: il container non è privilegiato. Chiede a Docker di avviare per pochi secondi un container temporaneo con la stessa immagine e i permessi per entrare nei namespace di PID 1 ed eseguire `systemctl reboot` o `poweroff`.
 
-Dati (`./data/metrics.db`, SQLite in WAL): campioni a 10 s per 6 ore, medie al minuto per 30 giorni, eventi 30 giorni, impostazioni permanenti, risultati del Monitor 7 giorni, interruzioni 90 giorni. Circa 5 MB per 30 giorni e poche scritture sulla SD. Backup: copia il file o scaricalo da **Sistema**.
+Dati (`./data/metrics.db`, SQLite in WAL): campioni a 10 s per 6 ore, medie al minuto per 30 giorni, eventi 30 giorni (si possono cancellare da **Eventi**, tutti o solo quelli del filtro), impostazioni permanenti, risultati del Monitor 7 giorni, interruzioni ed episodi di carico 90 giorni. Circa 5 MB per 30 giorni e poche scritture sulla SD. Backup: copia il file o scaricalo da **Sistema**.
 
 ## Sicurezza
 
@@ -213,7 +220,7 @@ Python 3.11 o superiore, qualsiasi sistema:
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check . && pytest                       # 97 test, senza Pi né Docker
+ruff check . && pytest                       # 109 test, senza Pi né Docker
 DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # dati di esempio e Docker simulato
 ```
 

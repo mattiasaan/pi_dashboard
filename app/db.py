@@ -10,10 +10,12 @@ from . import config
 METRIC_COLS = [
     "cpu", "mem", "swap", "temp", "load1", "disk",
     "net_rx", "net_tx", "disk_r", "disk_w", "freq",
+    "fan_rpm", "fan_pct",
 ]
 
 CHECK_RETENTION_DAYS = 7
 INCIDENT_RETENTION_DAYS = 90
+EPISODE_RETENTION_DAYS = 90
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
@@ -39,11 +41,23 @@ def _create(conn: sqlite3.Connection) -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT, check_id INTEGER NOT NULL,
             start INTEGER NOT NULL, end INTEGER, err TEXT);
         CREATE INDEX IF NOT EXISTS idx_incidents_check ON incidents(check_id, start);
+        CREATE TABLE IF NOT EXISTS episodes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER,
+            updated INTEGER NOT NULL, threshold REAL, peak REAL, avg REAL, procs TEXT NOT NULL DEFAULT '[]',
+            interrupted INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS idx_episodes_start ON episodes(start);
     """)
-    # migrazione: opzioni dei controlli (metodo, parola chiave, JSON, timeout, ...)
+    # migrazioni: colonne aggiunte dopo la prima versione
+    for table in ("metrics_raw", "metrics_1m"):
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for col in METRIC_COLS:
+            if col not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} REAL")
     cols = {r[1] for r in conn.execute("PRAGMA table_info(checks)")}
-    if "opts" not in cols:
+    if "opts" not in cols:          # opzioni dei controlli (metodo, parola chiave, JSON, timeout, ...)
         conn.execute("ALTER TABLE checks ADD COLUMN opts TEXT NOT NULL DEFAULT '{}'")
+    if "paused_until" not in cols:  # manutenzione: niente controlli né avvisi fino a quest'ora
+        conn.execute("ALTER TABLE checks ADD COLUMN paused_until INTEGER")
     conn.commit()
 
 
@@ -95,6 +109,7 @@ def prune(now: int | None = None) -> None:
         c.execute("DELETE FROM events WHERE ts < ?", (now - config.RETENTION_DAYS * 86400,))
         c.execute("DELETE FROM check_results WHERE ts < ?", (now - CHECK_RETENTION_DAYS * 86400,))
         c.execute("DELETE FROM incidents WHERE end IS NOT NULL AND end < ?", (now - INCIDENT_RETENTION_DAYS * 86400,))
+        c.execute("DELETE FROM episodes WHERE end IS NOT NULL AND end < ?", (now - EPISODE_RETENTION_DAYS * 86400,))
         c.commit()
 
 
@@ -153,6 +168,76 @@ def events(limit: int = 200, level: str | None = None, kind: str | None = None) 
     args.append(limit)
     with _lock:
         return [dict(r) for r in _c().execute(q, args).fetchall()]
+
+
+def delete_events(level: str | None = None, kind: str | None = None) -> int:
+    """Cancella gli eventi (tutti, o solo quelli di una gravità e/o di un'origine). Ritorna quanti."""
+    q, where, args = "DELETE FROM events", [], []
+    if level:
+        where.append("level = ?")
+        args.append(level)
+    if kind:
+        where.append("kind = ?")
+        args.append(kind)
+    if where:
+        q += " WHERE " + " AND ".join(where)
+    with _lock:
+        c = _c()
+        n = c.execute(q, args).rowcount
+        c.commit()
+    return n
+
+
+# ---------------------------------------------------------------- episodi di carico (CPU o memoria alte a lungo)
+def _episode_row(r) -> dict:
+    d = dict(r)
+    try:
+        d["procs"] = json.loads(d.get("procs") or "[]")
+    except ValueError:
+        d["procs"] = []
+    d["interrupted"] = bool(d.get("interrupted"))
+    return d
+
+
+def episode_open(kind: str, start: int, threshold: float, now: int) -> int:
+    with _lock:
+        c = _c()
+        cur = c.execute("INSERT INTO episodes (kind, start, updated, threshold) VALUES (?,?,?,?)", (kind, start, now, threshold))
+        c.commit()
+        return int(cur.lastrowid)
+
+
+def episode_update(ep_id: int, updated: int, peak: float | None, avg: float | None, procs: list,
+                   end: int | None = None) -> None:
+    with _lock:
+        c = _c()
+        c.execute("UPDATE episodes SET updated=?, peak=?, avg=?, procs=?, end=? WHERE id=?",
+                  (updated, peak, avg, json.dumps(procs), end, ep_id))
+        c.commit()
+
+
+def episodes(since: int, until: int | None = None, limit: int = 200) -> list[dict]:
+    """Episodi che toccano l'intervallo [since, until], i più recenti prima (anche quelli in corso)."""
+    until = until or int(time.time())
+    with _lock:
+        rows = _c().execute("SELECT * FROM episodes WHERE start <= ? AND (end IS NULL OR end >= ?) "
+                            "ORDER BY start DESC LIMIT ?", (until, since, limit)).fetchall()
+    return [_episode_row(r) for r in rows]
+
+
+def close_dangling_episodes() -> list[dict]:
+    """Episodi rimasti aperti da un riavvio (della dashboard o del Raspberry): finiscono all'ultimo aggiornamento."""
+    with _lock:
+        c = _c()
+        rows = c.execute("SELECT * FROM episodes WHERE end IS NULL").fetchall()
+        c.execute("UPDATE episodes SET end = updated, interrupted = 1 WHERE end IS NULL")
+        c.commit()
+    out = []
+    for r in rows:
+        d = _episode_row(r)
+        d.update(end=d["updated"], interrupted=True)
+        out.append(d)
+    return out
 
 
 def get_setting(key: str, default: Any = None) -> Any:
@@ -268,6 +353,14 @@ def delete_check(check_id: int) -> bool:
         cur = c.execute("DELETE FROM checks WHERE id=?", (check_id,))
         c.execute("DELETE FROM check_results WHERE check_id=?", (check_id,))
         c.execute("DELETE FROM incidents WHERE check_id=?", (check_id,))
+        c.commit()
+        return cur.rowcount > 0
+
+
+def set_check_pause(check_id: int, until: int | None) -> bool:
+    with _lock:
+        c = _c()
+        cur = c.execute("UPDATE checks SET paused_until=? WHERE id=?", (until, check_id))
         c.commit()
         return cur.rowcount > 0
 

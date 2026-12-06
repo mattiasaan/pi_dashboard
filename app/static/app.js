@@ -117,10 +117,26 @@ const crosshair = {
   },
 };
 
+// fasce sullo sfondo (chart.$bands = [{ from, to }]): gli episodi di carico nei grafici dello Storico
+const bands = {
+  id: 'bands',
+  beforeDatasetsDraw(chart) {
+    const list = chart.$bands, a = chart.chartArea, x = chart.scales.x;
+    if (!list || !list.length || !a) return;
+    const ctx = chart.ctx;
+    ctx.save(); ctx.fillStyle = 'rgba(250,178,25,.2)';
+    for (const b of list) {
+      const x0 = Math.max(a.left, x.getPixelForValue(b.from)), x1 = Math.min(a.right, x.getPixelForValue(b.to));
+      if (x1 > x0) ctx.fillRect(x0, a.top, Math.max(2, x1 - x0), a.bottom - a.top);
+    }
+    ctx.restore();
+  },
+};
+
 function makeChart(canvas, o) {
   return new Chart(canvas, {
     type: 'line',
-    plugins: [crosshair],
+    plugins: [crosshair, bands],
     data: {
       datasets: o.series.map((s) => ({
         label: s.label, data: [], borderColor: s.color, borderWidth: 2, pointRadius: 0, pointHoverRadius: 5,
@@ -294,17 +310,27 @@ function renderTopProcs(root, n) {
   root.innerHTML = S.top.slice(0, n).map((p) => `<div class="row-item"><span class="nm">${esc(p.name)} <span class="sub">${p.pid}</span></span><span>${n1.format(p.cpu)}% <span class="sub">${bytes(p.rss, 0)}</span></span></div>`).join('') || '<div class="muted">Caricamento…</div>';
 }
 
+// fino a quando dura la manutenzione: l'ora, con il giorno se non è oggi
+function untilText(ts) {
+  return new Date(ts * 1000).toDateString() === new Date().toDateString() ? hhmm(ts) : fmtTime(ts);
+}
 function chkStatus(c) {
   if (!c.enabled) return status('off', 'In pausa');
+  if (c.paused) return status('off', 'In manutenzione');
   if (c.ok === null || c.ok === undefined) return status('off', 'In attesa');
-  if (c.ok) return status('good', 'Raggiungibile');
-  return c.down ? status('crit', 'Non raggiungibile') : status('warn', 'Nessuna risposta');
+  if (!c.ok) return c.down ? status('crit', 'Non raggiungibile') : status('warn', 'Nessuna risposta');
+  return c.slow ? status('warn', 'Lento') : status('good', 'Raggiungibile');
 }
+// un problema da guardare: giù, senza risposta o lento (non se è in pausa o in manutenzione)
+const chkActive = (c) => c.enabled && !c.paused;
+const chkDown = (c) => chkActive(c) && c.ok === false;
+const chkProblem = (c) => chkActive(c) && (c.ok === false || c.slow);
+const chkRank = (c) => (!chkActive(c) ? 5 : c.ok === false ? (c.down ? 0 : 1) : c.slow ? 2 : c.ok == null ? 3 : 4);
 function renderMonSummary(root, max) {
   const l = CHK.data;
   if (!CHK.loaded) { root.innerHTML = '<div class="muted">Caricamento…</div>'; return; }
   if (!l.length) { root.innerHTML = '<div class="muted">Nessun controllo. <a class="link" href="#monitor" style="text-decoration:underline">Aggiungine uno</a>.</div>'; return; }
-  root.innerHTML = l.slice(0, max).map((c) => `<div class="row-item"><span class="nm">${esc(c.name)}</span><span>${chkStatus(c)}${c.ok && c.ms != null ? ` <span class="sub">${n0.format(c.ms)} ms</span>` : ''}</span></div>`).join('')
+  root.innerHTML = [...l].sort((a, b) => chkRank(a) - chkRank(b)).slice(0, max).map((c) => `<div class="row-item"><span class="nm">${esc(c.name)}</span><span>${chkStatus(c)}${c.ok && chkActive(c) && c.ms != null ? ` <span class="sub">${n0.format(c.ms)} ms</span>` : ''}</span></div>`).join('')
     + (l.length > max ? `<div class="muted">e altri ${l.length - max}…</div>` : '');
 }
 
@@ -382,6 +408,7 @@ const HIST = [
   { id: 'cpu', title: 'CPU', series: [{ k: 'cpu', label: 'Utilizzo medio', color: C.s1, fill: true }], yMax: 100, fmt: 'pct' },
   { id: 'mem', title: 'Memoria', series: [{ k: 'mem', label: 'RAM', color: C.s3 }, { k: 'swap', label: 'Swap', color: C.s4 }], yMax: 100, fmt: 'pct' },
   { id: 'temp', title: 'Temperatura', series: [{ k: 'temp', label: 'CPU', color: C.s2 }], yMin: 30, fmt: 'temp' },
+  { id: 'fan', title: 'Ventola', series: [{ k: 'fan_rpm', label: 'Velocità', color: C.s1, fill: true }], fmt: 'rpm' },
   { id: 'net', title: 'Rete', series: [{ k: 'net_rx', label: 'In ingresso', color: C.s1 }, { k: 'net_tx', label: 'In uscita', color: C.s2 }], fmt: 'rate' },
   { id: 'dio', title: 'Disco, lettura e scrittura', series: [{ k: 'disk_r', label: 'Lettura', color: C.s1 }, { k: 'disk_w', label: 'Scrittura', color: C.s2 }], fmt: 'rate' },
   { id: 'load', title: 'Carico medio (1 minuto)', series: [{ k: 'load1', label: 'Carico', color: C.s7 }], fmt: 'num' },
@@ -390,7 +417,7 @@ const HIST = [
 ];
 const FMT = {
   pct: (v, t) => `${t ? n1.format(v) : n0.format(v)}%`, temp: (v) => `${n1.format(v)} °C`,
-  rate: (v) => rate(v), num: (v) => n2.format(v), mhz: (v) => `${n0.format(v)} MHz`,
+  rate: (v) => rate(v), num: (v) => n2.format(v), mhz: (v) => `${n0.format(v)} MHz`, rpm: (v) => `${n0.format(v)} giri/min`,
 };
 const HCH = {}; let histRange = '1h', histData = null;
 const RANGE_S = { '1h': 3600, '6h': 21600, '24h': 86400, '7d': 604800, '30d': 2592000 };
@@ -398,7 +425,7 @@ const RANGE_S = { '1h': 3600, '6h': 21600, '24h': 86400, '7d': 604800, '30d': 25
 function initHistory() {
   if (Object.keys(HCH).length) return;
   $('#hist-grid').innerHTML = HIST.map((h) => `
-    <div class="panel"><div class="panel-head"><h2>${h.title}</h2><div class="legend" id="lg-${h.id}"></div></div>
+    <div class="panel" id="hp-${h.id}"><div class="panel-head"><h2>${h.title}</h2><div class="legend" id="lg-${h.id}"></div></div>
     <div class="muted" id="sum-${h.id}" style="font-size:12.5px;margin:-6px 0 8px;min-height:19px"></div>
     <div class="chart-box tall"><canvas id="h-${h.id}" role="img" aria-label="${h.title}"></canvas></div></div>`).join('');
   for (const h of HIST) {
@@ -426,16 +453,67 @@ function summarize(vals, f) {
 
 async function loadHistory() {
   initHistory();
-  const d = await api('/api/history?range=' + histRange);
+  const [d, ep] = await Promise.all([api('/api/history?range=' + histRange), api('/api/episodes?range=' + histRange).catch(() => null)]);
   histData = d;
+  if (ep) { EP.data = ep.episodes; EP.settings = ep.settings; }
   const s = d.series, now = Date.now() / 1000;
+  const band = (kind) => EP.data.filter((e) => e.kind === kind).map((e) => ({ from: e.start, to: e.end ?? now }));
+  HCH.cpu.$bands = band('cpu'); HCH.mem.$bands = band('mem');
   for (const h of HIST) {
     const ch = HCH[h.id];
-    h.series.forEach((sr, i) => { ch.data.datasets[i].data = withGaps(s.t, s[sr.k], d.bucket); });
+    h.series.forEach((sr, i) => { ch.data.datasets[i].data = withGaps(s.t, s[sr.k] || [], d.bucket); });
     ch.options.scales.x.min = now - RANGE_S[histRange]; ch.options.scales.x.max = now;
     ch.update('none');
-    $('#sum-' + h.id).textContent = s.t.length ? summarize(s[h.series[0].k], FMT[h.fmt]) : 'Nessun dato in questo intervallo';
+    const vals = s[h.series[0].k] || [];
+    $('#sum-' + h.id).textContent = vals.some((v) => v != null) ? summarize(vals, FMT[h.fmt]) : 'Nessun dato in questo intervallo';
   }
+  // niente ventola su questo Raspberry (né ora né nell'intervallo): il grafico non serve
+  const noFan = !(s.fan_rpm || []).some((v) => v != null);
+  $('#hp-fan').hidden = noFan && !!S.info && !S.info.pi?.fan;
+  renderEpisodes();
+}
+
+// ---- episodi di carico (CPU o memoria alte a lungo) con i processi responsabili
+const EP = { data: [], settings: null, all: false, open: new Set() };    // open: episodi aperti, restano aperti agli aggiornamenti
+const EP_KIND = { cpu: 'CPU', mem: 'Memoria' };
+
+function epProc(e, p) {
+  const amount = e.kind === 'cpu' ? `${n1.format(p.cores)} core <span class="muted">(${n0.format(p.cpu)}% del totale)</span>` : `fino a ${bytes(p.rss)}`;
+  const where = p.container ? `container ${p.container}` : p.unit ? `servizio ${p.unit}` : p.user ? `utente ${p.user}` : '';
+  return `<li><div class="ep-p"><span><b>${esc(p.name)}</b> <span class="muted">PID ${p.pid}${where ? ', ' + esc(where) : ''}</span></span><span class="ep-amt">${amount}</span></div>
+    ${p.cmd ? `<div class="ep-cmd" title="${esc(p.cmd)}">${esc(p.cmd)}</div>` : ''}</li>`;
+}
+
+function epRow(e) {
+  const now = Date.now() / 1000, live = e.end == null, end = live ? now : e.end;
+  const sameDay = new Date(e.start * 1000).toDateString() === new Date(end * 1000).toDateString();
+  const until = live ? 'adesso' : sameDay ? hhmm(end) : fmtTime(end);
+  const st = live ? status('warn', 'In corso') : e.interrupted ? status('off', 'Interrotto da un riavvio') : '';
+  const who = e.procs[0] ? `${esc(e.procs[0].name)}${e.procs[0].container ? ` <span class="muted">(${esc(e.procs[0].container)})</span>` : ''}` : '<span class="muted">processo non rilevato</span>';
+  return `<details class="ep" data-ep="${e.id}" ${EP.open.has(e.id) ? 'open' : ''}><summary>
+      <span class="ep-kind ${e.kind}">${EP_KIND[e.kind] || esc(e.kind)}</span>
+      <span class="ep-main"><span class="ep-when">${fmtTime(e.start)} → ${until}, <b>${dur(end - e.start)}</b></span>
+        <span class="ep-who">Soprattutto ${who}</span></span>
+      <span class="ep-val"><b>${e.avg == null ? '-' : n0.format(e.avg) + '%'}</b> <span class="muted">media, picco ${e.peak == null ? '-' : n0.format(e.peak) + '%'}</span>${st ? `<br>${st}` : ''}</span>
+    </summary>
+    <ul class="ep-procs">${e.procs.map((p) => epProc(e, p)).join('') || '<li class="muted">Nessun processo rilevato: la lettura dei processi non era disponibile.</li>'}</ul>
+  </details>`;
+}
+
+function renderEpisodes() {
+  const s = EP.settings, l = EP.data;
+  const rule = !s ? '' : (s.ep_cpu === s.ep_mem ? `CPU o memoria oltre ${s.ep_cpu}%` : `CPU oltre ${s.ep_cpu}% o memoria oltre ${s.ep_mem}%`)
+    + ` per almeno ${s.ep_minutes} ${s.ep_minutes === 1 ? 'minuto' : 'minuti'}`;
+  $('#ep-sub').textContent = l.length ? `${l.length} in questo intervallo` : '';
+  if (s && !s.episodes) { $('#ep-list').innerHTML = '<p class="muted" style="margin:0">La registrazione degli episodi è spenta: la riattivi in <a class="link" href="#sistema">Sistema</a>.</p>'; return; }
+  if (!l.length) {
+    $('#ep-list').innerHTML = `<p class="muted" style="margin:0">Nessun episodio in questo intervallo. Viene registrato quando ${rule ? esc(rule) : 'CPU o memoria restano alte a lungo'}, con i processi che lo causavano. Soglie in <a class="link" href="#sistema">Sistema</a>.</p>`;
+    return;
+  }
+  const shown = EP.all ? l : l.slice(0, 5);
+  $('#ep-list').innerHTML = `<p class="muted small ep-note">${esc(rule)}. Le fasce arancioni nei grafici di CPU e memoria li segnano nel tempo. Tocca un episodio per i processi.</p>
+    <div class="ep-list">${shown.map(epRow).join('')}</div>
+    ${l.length > 5 ? `<button type="button" class="linkbtn" id="ep-more">${EP.all ? 'Mostra solo i più recenti' : `Mostra tutti (${l.length})`}</button>` : ''}`;
 }
 
 function downloadCsv() {
@@ -695,7 +773,7 @@ function openLogs(name) {
 }
 
 // ------------------------------------------------------------------ monitor di raggiungibilità
-const CHK = { data: [], loaded: false, edit: null, detailId: null, range: 24 };
+const CHK = { data: [], loaded: false, edit: null, detailId: null, range: 24, filter: store.get('chkfilter', 'all'), q: '' };
 const PRESETS = [
   { n: 'Health endpoint', k: 'health', t: 'https://esempio.it/health' }, { n: 'Sito web', k: 'http', t: 'https://example.com' },
   { n: 'Internet', k: 'tcp', t: '1.1.1.1:443' }, { n: 'DNS Google', k: 'tcp', t: '8.8.8.8:53' },
@@ -705,9 +783,9 @@ const KIND_LABEL = { tcp: 'Porta TCP', http: 'Pagina web', health: 'Health endpo
 const kindOf = (c) => (c.kind === 'tcp' ? 'tcp' : (c.opts && c.opts.json_path ? 'health' : 'http'));
 const everyText = (n) => (n >= 3600 ? `${n / 3600} h` : n >= 60 ? `${n / 60} min` : `${n} s`);
 
-function stripHTML(h) {
+function stripHTML(h, slowMs = 0) {
   const last = h.slice(-40), maxMs = Math.max(50, ...last.filter((r) => r.ms != null).map((r) => r.ms));
-  const cells = last.map((r) => (r.ok ? `<i style="height:${Math.max(18, Math.min(100, (r.ms || 0) / maxMs * 100))}%" title="${n0.format(r.ms || 0)} ms, ${fmtTime(r.ts, true)}"></i>`
+  const cells = last.map((r) => (r.ok ? `<i${slowMs && r.ms > slowMs ? ' class="slow"' : ''} style="height:${Math.max(18, Math.min(100, (r.ms || 0) / maxMs * 100))}%" title="${n0.format(r.ms || 0)} ms${slowMs && r.ms > slowMs ? ' (lento)' : ''}, ${fmtTime(r.ts, true)}"></i>`
     : `<i class="bad" title="Nessuna risposta, ${fmtTime(r.ts, true)}"></i>`));
   while (cells.length < 40) cells.unshift('<i class="none"></i>');
   return `<div class="strip" aria-hidden="true">${cells.join('')}</div>`;
@@ -719,36 +797,109 @@ function certTag(c) {
   return `<span class="tag${warn ? ' warn' : ''}">${c.cert_days < 0 ? 'Certificato scaduto' : `Certificato: ${c.cert_days} giorni`}</span>`;
 }
 
+const chkGroup = (c) => (c.opts?.group || '').trim();
+const PAUSE_OPTS = [[15, '15 minuti'], [60, '1 ora'], [240, '4 ore'], [1440, '24 ore']];
+// menu della manutenzione: un <select> nativo, comodo anche sul telefono
+const pauseSelect = (attr, label) => `<select class="sm pause-sel" ${attr} aria-label="${esc(label)}"><option value="">Manutenzione…</option>${PAUSE_OPTS.map(([m, t]) => `<option value="${m}">${t}</option>`).join('')}</select>`;
+
+function chkCard(c) {
+  const o = c.opts || {}, live = chkActive(c);
+  const tags = [certTag(c), o.slow_ms ? `<span class="tag" title="Diventa «Lento» oltre questa soglia">Lento oltre ${n0.format(o.slow_ms)} ms</span>` : '',
+    o.notify === false ? '<span class="tag" title="I suoi avvisi restano negli Eventi ma non vanno su Telegram né al webhook">Avvisi silenziati</span>' : '',
+    o.public ? '<span class="tag">Nella pagina di stato</span>' : ''].join('');
+  return `<article class="panel chk${c.paused ? ' paused' : ''}">
+    <div class="top"><div><button type="button" class="nm lnk" data-chk-open="${c.id}">${esc(c.name)}</button><div class="tg" title="${esc(c.target)}">${esc(c.target)}</div><div class="tg2">${KIND_LABEL[kindOf(c)]}, ogni ${everyText(c.interval)}</div></div>${chkStatus(c)}</div>
+    <div class="vals"><div><b>${c.ok && live && c.ms != null ? n0.format(c.ms) + ' ms' : '-'}</b><span>Risposta</span></div>
+      <div><b>${c.uptime24h == null ? '-' : n1.format(c.uptime24h) + '%'}</b><span>Raggiungibile, 24 ore</span></div>
+      <div><b>${c.uptime7d == null ? '-' : n1.format(c.uptime7d) + '%'}</b><span>Raggiungibile, 7 giorni</span></div></div>
+    ${c.paused ? `<div class="muted">Fino alle ${untilText(c.paused_until)}: niente controlli né avvisi</div>` : ''}
+    ${c.ok === false && c.err && !c.paused ? `<div class="muted">Ultimo errore: ${esc(c.err)}</div>` : ''}
+    ${stripHTML(c.history, o.slow_ms)}
+    <div class="tags">${tags}</div>
+    <div class="muted" style="font-size:12px">Ultimo controllo: ${c.last ? ago(c.last) : 'mai'}</div>
+    <div class="acts"><button class="btn sm" data-chk-open="${c.id}">Dettagli</button>${c.paused
+      ? `<button class="btn sm" data-chk-resume="${c.id}">Riprendi</button>` : `<button class="btn sm" data-chk-run="${c.id}">Controlla ora</button>`}
+      <label class="switch"><input type="checkbox" data-chk-en="${c.id}" ${c.enabled ? 'checked' : ''}><span class="track"></span><span>Attivo</span></label>
+      <button type="button" class="icon-btn danger end" data-chk-del="${c.id}" data-n="${esc(c.name)}" aria-label="Elimina ${esc(c.name)}" title="Elimina"><svg class="ic"><use href="#i-trash"/></svg></button></div>
+  </article>`;
+}
+
+function chkGroupHead(name, list) {
+  const down = list.filter(chkDown).length, slow = list.filter((c) => chkActive(c) && c.ok && c.slow).length;
+  const live = list.filter(chkActive), paused = list.filter((c) => c.enabled && c.paused);
+  const st = down ? status('crit', `${down} ${down === 1 ? 'non risponde' : 'non rispondono'}`)
+    : slow ? status('warn', `${slow} ${slow === 1 ? 'lento' : 'lenti'}`)
+      : live.length ? status('good', 'Tutto raggiungibile') : status('off', 'In pausa');
+  const act = (paused.length ? `<button class="btn sm" data-gresume="${paused.map((c) => c.id).join(',')}">Riprendi</button>` : '')
+    + (live.length ? pauseSelect(`data-gpause="${live.map((c) => c.id).join(',')}"`, `Manutenzione per ${name || 'gli altri controlli'}`) : '');
+  return `<div class="grp-head"><div><h2>${name ? esc(name) : 'Altri controlli'}</h2>
+    <span class="sub">${list.length} ${list.length === 1 ? 'controllo' : 'controlli'}</span> ${st}</div>${act ? `<div class="gact">${act}</div>` : ''}</div>`;
+}
+
 function renderChecks() {
   const l = CHK.data;
-  const bad = l.filter((c) => c.enabled && c.ok === false).length;
+  const bad = l.filter(chkDown).length;
   for (const el of [$('#nav-mon'), $('#more-mon')]) { el.textContent = bad ? `${bad} giù` : ''; el.classList.toggle('bad', bad > 0); }
   $('#tb-mon').hidden = !bad;
   if ($('#dlg-chk').open) renderCheckDetail();
   if (S.tab !== 'monitor') return;
+  if (document.activeElement?.matches?.('#chk-list select')) return;     // menu della manutenzione aperto: non lo chiudo
+  $('#chk-groups').innerHTML = chkGroupNames().map((n) => `<option value="${esc(n)}"></option>`).join('');
   if (!l.length) {
-    $('#chk-list').innerHTML = `<div class="panel" style="grid-column:1/-1"><h2>Nessun controllo</h2>
+    $('#chk-list').innerHTML = `<div class="panel"><h2>Nessun controllo</h2>
       <p class="muted">Aggiungi un controllo per sapere subito se un sito, una tua API (con il suo health endpoint), il router o Internet smettono di rispondere. Per cominciare:</p>
       <div class="chips">${PRESETS.map((p, i) => `<button class="chip" data-preset="${i}" type="button">${esc(p.n)}</button>`).join('')}</div></div>`;
     return;
   }
-  const up = l.filter((c) => c.enabled && c.ok === true).length, on = l.filter((c) => c.enabled).length;
-  const head = `<div class="panel" style="grid-column:1/-1;padding:12px 16px">${bad
+  const pausedN = l.filter((c) => !chkActive(c)).length, probN = l.filter(chkProblem).length;
+  $('#chk-n-all').textContent = l.length; $('#chk-n-bad').textContent = probN || ''; $('#chk-n-pause').textContent = pausedN || '';
+  $$('#chk-filter button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.f === CHK.filter)));
+  const up = l.filter((c) => chkActive(c) && c.ok === true).length, on = l.filter(chkActive).length;
+  const slowN = l.filter((c) => chkActive(c) && c.ok && c.slow).length;
+  const head = `<div class="panel chk-sum">${bad
     ? status('crit', `${bad} ${bad === 1 ? 'servizio non risponde' : 'servizi non rispondono'}`)
-    : status('good', on ? 'Tutto raggiungibile' : 'Nessun controllo attivo')} <span class="muted" style="margin-left:8px">${up} su ${on} attivi raggiungibili</span></div>`;
-  $('#chk-list').innerHTML = head + l.map((c) => `<article class="panel chk">
-    <div class="top"><div><button type="button" class="nm lnk" data-chk-open="${c.id}">${esc(c.name)}</button><div class="tg" title="${esc(c.target)}">${esc(c.target)}</div><div class="tg2">${KIND_LABEL[kindOf(c)]}, ogni ${everyText(c.interval)}</div></div>${chkStatus(c)}</div>
-    <div class="vals"><div><b>${c.ok && c.ms != null ? n0.format(c.ms) + ' ms' : '-'}</b><span>Risposta</span></div>
-      <div><b>${c.uptime24h == null ? '-' : n1.format(c.uptime24h) + '%'}</b><span>Raggiungibile, 24 ore</span></div>
-      <div><b>${c.uptime7d == null ? '-' : n1.format(c.uptime7d) + '%'}</b><span>Raggiungibile, 7 giorni</span></div></div>
-    ${c.ok === false && c.err ? `<div class="muted">Ultimo errore: ${esc(c.err)}</div>` : ''}
-    ${stripHTML(c.history)}
-    <div class="tags">${certTag(c)}${c.opts && c.opts.public ? '<span class="tag">Nella pagina di stato</span>' : ''}</div>
-    <div class="muted" style="font-size:12px">Ultimo controllo: ${c.last ? ago(c.last) : 'mai'}</div>
-    <div class="acts"><button class="btn sm" data-chk-open="${c.id}">Dettagli</button><button class="btn sm" data-chk-run="${c.id}">Controlla ora</button>
-      <label class="switch"><input type="checkbox" data-chk-en="${c.id}" ${c.enabled ? 'checked' : ''}><span class="track"></span><span>Attivo</span></label>
-      <button type="button" class="icon-btn danger end" data-chk-del="${c.id}" data-n="${esc(c.name)}" aria-label="Elimina ${esc(c.name)}" title="Elimina"><svg class="ic"><use href="#i-trash"/></svg></button></div>
-  </article>`).join('');
+    : slowN ? status('warn', `${slowN} ${slowN === 1 ? 'servizio è lento' : 'servizi sono lenti'}`)
+      : status('good', on ? 'Tutto raggiungibile' : 'Nessun controllo attivo')} <span class="muted">${up} su ${on} attivi raggiungibili${pausedN ? `, ${pausedN} in pausa o in manutenzione` : ''}</span></div>`;
+
+  const q = CHK.q.trim().toLowerCase();
+  const shown = l.filter((c) => (CHK.filter === 'problems' ? chkProblem(c) : CHK.filter === 'paused' ? !chkActive(c) : true)
+    && (!q || [c.name, c.target, chkGroup(c)].some((x) => x.toLowerCase().includes(q))));
+  if (!shown.length) {
+    $('#chk-list').innerHTML = head + `<div class="panel empty">${CHK.filter === 'problems' && !q ? 'Nessun problema: tutto risponde.' : 'Nessun controllo corrisponde.'}</div>`;
+    return;
+  }
+  // per progetto (in ordine alfabetico, quelli senza progetto in fondo); dentro, prima i problemi
+  const groups = new Map();
+  for (const c of shown) { const g = chkGroup(c); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(c); }
+  const names = [...groups.keys()].sort((a, b) => (!a) - (!b) || a.localeCompare(b, 'it'));
+  const grouped = names.length > 1 || names[0] !== '';
+  // con i progetti: colonne affiancate (un progetto per colonna); senza: la solita griglia di schede
+  $('#chk-list').innerHTML = head + `<div class="${grouped ? 'chk-cols' : ''}">${names.map((g) => {
+    const list = groups.get(g).sort((a, b) => chkRank(a) - chkRank(b) || a.name.localeCompare(b.name, 'it'));
+    return `<section class="chk-group">${grouped ? chkGroupHead(g, list) : ''}<div class="grid ${grouped ? 'chk-stack' : 'g-cards'}">${list.map(chkCard).join('')}</div></section>`;
+  }).join('')}</div>`;
+}
+
+// progetti già usati nel Monitor e nella sezione Porte: suggerimenti per il campo «Progetto»
+function chkGroupNames() {
+  const set = new Set(CHK.data.map(chkGroup).filter(Boolean));
+  for (const x of [...(PT.data?.ports || []), ...(PT.data?.serves || [])]) if (x.project && x.project !== 'Sistema') set.add(x.project);
+  return [...set].sort((a, b) => a.localeCompare(b, 'it'));
+}
+
+async function pauseChecks(ids, minutes) {
+  try {
+    await api('/api/checks-pause', { method: 'POST', body: { ids, minutes } });
+    toast(minutes ? `In manutenzione per ${PAUSE_OPTS.find(([m]) => m === minutes)?.[1] || `${minutes} minuti`}: niente controlli né avvisi` : 'Manutenzione finita: si controlla subito');
+  } catch (e) { toast(e.message, true); }
+  await loadChecks();
+}
+
+async function runAllChecks() {
+  const b = $('#chk-runall'); b.disabled = true; b.textContent = 'Controllo in corso…';
+  try { const r = await api('/api/checks-run', { method: 'POST' }); toast(`Controllati ${r.count}`); } catch (e) { toast(e.message, true); }
+  b.disabled = false; b.textContent = 'Controlla tutti ora';
+  await loadChecks();
 }
 
 async function loadChecks() {
@@ -762,7 +913,10 @@ function renderCheckDetail() {
   const c = CHK.data.find((x) => x.id === CHK.detailId);
   if (!c) return;
   $('#cdt-title').textContent = c.name;
-  $('#cdt-sub').innerHTML = `${esc(c.target)}<br>${KIND_LABEL[kindOf(c)]}, ogni ${everyText(c.interval)} ${chkStatus(c)}`;
+  $('#cdt-sub').innerHTML = `${esc(c.target)}<br>${chkGroup(c) ? `Progetto ${esc(chkGroup(c))}, ` : ''}${KIND_LABEL[kindOf(c)]}, ogni ${everyText(c.interval)} ${chkStatus(c)}`;
+  $('#cdt-pause').innerHTML = !c.enabled ? '<p class="muted" style="margin:0">Il controllo è spento: riattivalo dalla sua scheda.</p>'
+    : c.paused ? `<span>${status('off', `Fino alle ${untilText(c.paused_until)}: niente controlli né avvisi`)}</span><button class="btn sm" type="button" data-cdt-pause="0">Riprendi ora</button>`
+      : `<span class="muted">Durante un aggiornamento sospendi controlli e avvisi per</span>${PAUSE_OPTS.map(([m, t]) => `<button class="btn sm" type="button" data-cdt-pause="${m}">${t}</button>`).join('')}`;
   $('#cdt-vals').innerHTML = `<div><b>${c.ok && c.ms != null ? n0.format(c.ms) + ' ms' : '-'}</b><span>Ora</span></div>
     <div><b>${c.uptime24h == null ? '-' : n1.format(c.uptime24h) + '%'}</b><span>24 ore</span></div>
     <div><b>${c.uptime7d == null ? '-' : n1.format(c.uptime7d) + '%'}</b><span>7 giorni</span></div>
@@ -809,7 +963,7 @@ function syncKind() {
   if (k === 'health' && !$('#chk-jpath').value) $('#chk-jpath').value = 'status';
   for (const el of $$('#chk-form [data-for]')) el.hidden = !el.dataset.for.split(' ').includes(k);
 }
-function fillPreset(p) { $('#chk-name').value = p.n; $('#chk-kind').value = p.k; $('#chk-target').value = p.t; syncKind(); }
+function fillPreset(p) { $('#chk-name').value = p.n; $('#chk-kind').value = p.k; $('#chk-target').value = p.t; if (p.g) $('#chk-group').value = p.g; syncKind(); }
 function parseHeaders(txt) {
   const h = {};
   for (const line of txt.split('\n')) {
@@ -819,16 +973,20 @@ function parseHeaders(txt) {
   }
   return h;
 }
-function openCheckForm(preset, check) {
-  $('#chk-form').reset(); $('#chk-err').textContent = ''; CHK.edit = check ? check.id : null;
-  $('#chk-title').textContent = check ? 'Modifica controllo' : 'Nuovo controllo';
-  $('#chk-submit').textContent = check ? 'Salva' : 'Aggiungi';
+// check: il controllo da modificare; copy: true per «Duplica» (stessi dati, nuovo controllo)
+function openCheckForm(preset, check, copy = false) {
+  $('#chk-form').reset(); $('#chk-err').textContent = ''; CHK.edit = check && !copy ? check.id : null;
+  $('#chk-title').textContent = copy ? 'Duplica controllo' : check ? 'Modifica controllo' : 'Nuovo controllo';
+  $('#chk-submit').textContent = check && !copy ? 'Salva' : 'Aggiungi';
   $('#chk-presets').hidden = !!check;
   $('#chk-presets').innerHTML = PRESETS.map((p, i) => `<button class="chip" data-preset="${i}" type="button">${esc(p.n)}</button>`).join('');
+  $('#chk-groups').innerHTML = chkGroupNames().map((n) => `<option value="${esc(n)}"></option>`).join('');
   $('#chk-adv').open = false;
   if (check) {
     const o = check.opts || {};
-    $('#chk-name').value = check.name; $('#chk-kind').value = kindOf(check); $('#chk-target').value = check.target;
+    $('#chk-name').value = copy ? `${check.name} (copia)`.slice(0, 40) : check.name;
+    $('#chk-kind').value = kindOf(check); $('#chk-target').value = check.target;
+    $('#chk-group').value = o.group || ''; $('#chk-slow').value = o.slow_ms || ''; $('#chk-notify').checked = o.notify !== false;
     $('#chk-int').value = String(check.interval);
     if (![...$('#chk-int').options].some((x) => x.value === String(check.interval))) $('#chk-int').add(new Option(`${check.interval} secondi`, check.interval, true, true));
     $('#chk-jpath').value = o.json_path || ''; $('#chk-jeq').value = o.json_equals || ''; $('#chk-kw').value = o.keyword || '';
@@ -841,7 +999,8 @@ function openCheckForm(preset, check) {
 }
 function collectCheck() {
   const k = $('#chk-kind').value, kind = k === 'tcp' ? 'tcp' : 'http';
-  const options = { timeout: Number($('#chk-timeout').value), retries: Number($('#chk-retries').value), public: $('#chk-public').checked };
+  const options = { timeout: Number($('#chk-timeout').value), retries: Number($('#chk-retries').value), public: $('#chk-public').checked,
+    group: $('#chk-group').value.trim(), slow_ms: Number($('#chk-slow').value || 0), notify: $('#chk-notify').checked };
   if (kind === 'http') {
     Object.assign(options, { method: $('#chk-method').value, expect_status: $('#chk-status').value.trim(), headers: parseHeaders($('#chk-headers').value),
       verify_tls: $('#chk-tls').checked, ssl_warn_days: Number($('#chk-cert').value || 0) });
@@ -857,7 +1016,9 @@ async function submitCheck(e) {
     if (body.kind === 'http' && $('#chk-kind').value === 'health' && !body.options.json_path) throw new Error('Indica il campo JSON da controllare (per esempio status)');
     if (CHK.edit != null) await api(`/api/checks/${CHK.edit}`, { method: 'PUT', body });
     else await api('/api/checks', { method: 'POST', body });
-    $('#dlg-check').close(); toast(CHK.edit != null ? 'Controllo salvato' : 'Controllo aggiunto'); await loadChecks();
+    $('#dlg-check').close(); toast(CHK.edit != null ? 'Controllo salvato' : 'Controllo aggiunto');
+    if (CHK.edit == null && CHK.filter !== 'all') { CHK.filter = 'all'; store.set('chkfilter', 'all'); }   // il nuovo deve vedersi
+    await loadChecks();
     if ($('#dlg-chk').open) loadCheckDetail();
   } catch (err) { $('#chk-err').textContent = err.message; }
 }
@@ -1276,6 +1437,7 @@ function ptToMonitor() {
     const web = portLink(it) && !HTTPS_PORTS.has(it.port);
     preset = { n: name(`${it.project || 'Porta'} ${it.port}`), k: web ? 'http' : 'tcp', t: web ? `http://${urlHost(host)}:${it.port}` : `${urlHost(host)}:${it.port}` };
   }
+  if (it.project && it.project !== 'Sistema') preset.g = it.project.slice(0, 40);    // stesso progetto anche nel Monitor
   $('#dlg-port').close();
   openCheckForm(preset);
 }
@@ -1320,6 +1482,8 @@ const ALERT_FLAGS = [
   ['power_alerts', 'Avvisa su sotto-tensione e throttling'], ['container_alerts', 'Avvisa se un container si ferma'],
   ['monitor_alerts', 'Avvisa se un controllo del Monitor non risponde'], ['telegram', 'Invia gli avvisi anche su Telegram'], ['webhook', 'Invia gli avvisi anche al webhook'],
 ];
+// episodi di carico dello Storico: soglie a parte, perché registrano senza avvisare
+const EP_FIELDS = [['ep_cpu', 'CPU oltre (%)'], ['ep_mem', 'Memoria oltre (%)'], ['ep_minutes', 'Per almeno (minuti)']];
 
 function fanRow(pi) {
   if (!pi.fan) return '';
@@ -1376,9 +1540,11 @@ async function loadSystem() {
 
   const a = st.alerts; S.thresholds = a;
   if (!$('#alert-form').contains(document.activeElement)) {
-    $('#alert-fields').innerHTML = ALERT_FIELDS.map(([k, l]) => `<div class="field"><label for="a-${k}">${l}</label><input type="number" inputmode="numeric" id="a-${k}" name="${k}" value="${a[k]}" step="1" required></div>`).join('')
-      + `<div style="grid-column:1/-1">${ALERT_FLAGS.map(([k, l]) =>
-        `<label class="check switch"><input type="checkbox" name="${k}" ${a[k] ? 'checked' : ''} ${(k === 'telegram' && !st.telegram_configured) || (k === 'webhook' && !st.webhook_configured) ? 'disabled' : ''}><span class="track"></span><span>${l}</span></label>`).join('')}</div>`;
+    const num = ([k, l]) => `<div class="field"><label for="a-${k}">${l}</label><input type="number" inputmode="numeric" id="a-${k}" name="${k}" value="${a[k]}" step="1" required></div>`;
+    const flag = ([k, l]) => `<label class="check switch"><input type="checkbox" name="${k}" ${a[k] ? 'checked' : ''} ${(k === 'telegram' && !st.telegram_configured) || (k === 'webhook' && !st.webhook_configured) ? 'disabled' : ''}><span class="track"></span><span>${l}</span></label>`;
+    $('#alert-fields').innerHTML = ALERT_FIELDS.map(num).join('') + `<div style="grid-column:1/-1">${ALERT_FLAGS.map(flag).join('')}</div>`
+      + `<div class="form-sub"><h3>Episodi di carico</h3><p class="muted small">Nello <a class="link" href="#storico">Storico</a>: CPU o memoria alte a lungo, con i processi che le causavano. Si registrano negli Eventi, senza avvisi.</p></div>`
+      + EP_FIELDS.map(num).join('') + `<div style="grid-column:1/-1">${flag(['episodes', 'Registra gli episodi di carico'])}</div>`;
   }
   $('#tg-note').textContent = st.telegram_configured ? 'Telegram collegato' : 'Telegram non configurato';
   $('#tg-test').disabled = !st.telegram_configured;
@@ -1431,9 +1597,29 @@ async function loadEvents() {
   const kind = $('#ev-kind').value;
   const d = await api(`/api/events?limit=300${evLevel ? '&level=' + evLevel : ''}${kind ? '&kind=' + kind : ''}`);
   const L = { crit: ['crit', 'Critico'], warn: ['warn', 'Avviso'], info: ['off', 'Info'] };
-  const K = { alert: 'Soglie', container: 'Container', process: 'Processi', power: 'Alimentazione', auth: 'Accessi', system: 'Sistema', monitor: 'Monitor' };
+  const K = { alert: 'Soglie', container: 'Container', process: 'Processi', power: 'Alimentazione', auth: 'Accessi', system: 'Sistema', monitor: 'Monitor', load: 'Carico' };
   $('#ev-body').innerHTML = d.events.length ? d.events.map((e) => `<tr><td>${fmtTime(e.ts, true)}</td><td>${status(...(L[e.level] || ['off', e.level]))}</td><td class="hide-sm">${esc(K[e.kind] || e.kind)}</td><td class="wrap">${esc(e.message)}</td></tr>`).join('')
-    : '<tr><td colspan="4" class="empty">Nessun evento registrato.</td></tr>';
+    : `<tr><td colspan="4" class="empty">${evLevel || kind ? 'Nessun evento con questo filtro.' : 'Nessun evento registrato.'}</td></tr>`;
+}
+
+async function clearEvents() {
+  const kind = $('#ev-kind').value;
+  const filter = [evLevel && $(`#ev-filter [data-l="${evLevel}"]`).textContent, kind && `origine ${$('#ev-kind').selectedOptions[0].textContent}`].filter(Boolean);
+  const ok = await confirmDialog({
+    title: filter.length ? 'Cancellare gli eventi del filtro?' : 'Cancellare tutti gli eventi?',
+    text: filter.length ? `Cancello solo gli eventi del filtro attuale (${filter.join(', ')}); gli altri restano.`
+      : 'Il registro viene svuotato. Resta solo una riga che dice quando è stato svuotato. Gli episodi di carico dello Storico non vengono toccati.',
+    danger: true, okLabel: 'Cancella',
+  });
+  if (!ok) return;
+  const qs = new URLSearchParams();
+  if (evLevel) qs.set('level', evLevel);
+  if (kind) qs.set('kind', kind);
+  try {
+    const r = await api('/api/events' + (qs.toString() ? '?' + qs.toString() : ''), { method: 'DELETE' });
+    toast(r.deleted === 1 ? 'Cancellato 1 evento' : `Cancellati ${r.deleted} eventi`);
+  } catch (e) { toast(e.message, true); }
+  loadEvents().catch(() => {});
 }
 
 // ------------------------------------------------------------------ collegamenti agli elementi
@@ -1454,6 +1640,12 @@ function bind() {
     histRange = b.dataset.r; $$('#range button').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); loadHistory().catch((e) => toast(e.message, true));
   }));
   $('#csv').onclick = downloadCsv;
+  // 'toggle' non risale il DOM: si ascolta in cattura
+  $('#ep-list').addEventListener('toggle', (e) => {
+    const d = e.target.closest?.('details[data-ep]');
+    if (d) { if (d.open) EP.open.add(+d.dataset.ep); else EP.open.delete(+d.dataset.ep); }
+  }, true);
+  $('#ep-list').onclick = (e) => { if (e.target.closest('#ep-more')) { EP.all = !EP.all; renderEpisodes(); } };
 
   $$('th [data-s]').forEach((b) => (b.onclick = () => { P.sort = b.dataset.s; $$('th [data-s]').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); loadProcesses(); }));
   let qt; $('#p-q').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { P.q = e.target.value; loadProcesses(); }, 250); };
@@ -1498,9 +1690,18 @@ function bind() {
     renderCheckDetail(); loadCheckDetail();
   };
   $('#cdt-edit').onclick = () => { const c = CHK.data.find((x) => x.id === CHK.detailId); if (c) openCheckForm(null, c); };
+  $('#cdt-dup').onclick = () => { const c = CHK.data.find((x) => x.id === CHK.detailId); if (c) { $('#dlg-chk').close(); openCheckForm(null, c, true); } };
+  $('#cdt-pause').onclick = (e) => { const b = e.target.closest('[data-cdt-pause]'); if (b && CHK.detailId != null) pauseChecks([CHK.detailId], +b.dataset.cdtPause); };
+  $$('#chk-filter button').forEach((b) => (b.onclick = () => { CHK.filter = b.dataset.f; store.set('chkfilter', CHK.filter); renderChecks(); }));
+  $('#chk-q').oninput = (e) => { CHK.q = e.target.value; renderChecks(); };
+  $('#chk-runall').onclick = runAllChecks;
+  const idsOf = (s) => s.split(',').map(Number).filter(Boolean);
   $('#cdt-run').onclick = async () => { const b = $('#cdt-run'); b.disabled = true; await api(`/api/checks/${CHK.detailId}/run`, { method: 'POST' }).catch((x) => toast(x.message, true)); b.disabled = false; await loadChecks(); loadCheckDetail(); };
   $('#chk-list').onclick = async (e) => {
     const run = e.target.closest('[data-chk-run]'), del = e.target.closest('[data-chk-del]'), open = e.target.closest('[data-chk-open]');
+    const resume = e.target.closest('[data-chk-resume]'), gresume = e.target.closest('[data-gresume]');
+    if (resume) pauseChecks([+resume.dataset.chkResume], 0);
+    if (gresume) pauseChecks(idsOf(gresume.dataset.gresume), 0);
     if (open) openCheckDetail(+open.dataset.chkOpen);
     if (run) { run.disabled = true; await api(`/api/checks/${run.dataset.chkRun}/run`, { method: 'POST' }).catch((x) => toast(x.message, true)); loadChecks(); }
     if (del) {
@@ -1509,6 +1710,8 @@ function bind() {
     }
   };
   $('#chk-list').onchange = async (e) => {
+    const sel = e.target.closest('[data-gpause]');
+    if (sel) { const m = +sel.value; sel.value = ''; sel.blur(); if (m) pauseChecks(idsOf(sel.dataset.gpause), m); return; }
     const i = e.target.closest('[data-chk-en]'); if (!i) return;
     await api(`/api/checks/${i.dataset.chkEn}/enabled`, { method: 'POST', body: { enabled: i.checked } }).catch((x) => toast(x.message, true)); loadChecks();
   };
@@ -1523,6 +1726,7 @@ function bind() {
 
   $$('#ev-filter button').forEach((b) => (b.onclick = () => { evLevel = b.dataset.l; $$('#ev-filter button').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); loadEvents(); }));
   $('#ev-kind').onchange = loadEvents;
+  $('#ev-clear').onclick = clearEvents;
   $('#k-full').onclick = toggleFullscreen;
   document.addEventListener('visibilitychange', () => { if (S.tab === 'schermo' && !document.hidden) requestWake(); });
   window.addEventListener('hashchange', route);

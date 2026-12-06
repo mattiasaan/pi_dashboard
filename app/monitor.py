@@ -24,7 +24,9 @@ MAX_BODY = 1_000_000        # byte di risposta letti per parola chiave e JSON
 HEALTHY = {"ok", "up", "healthy", "pass", "passing", "true", "alive", "ready", "running", "green", "online"}
 LEGACY_EXPECT = "200-499"   # controlli creati prima delle opzioni: giù solo con un errore 5xx
 DEFAULTS = {"method": "GET", "expect_status": "200-399", "keyword": "", "json_path": "", "json_equals": "",
-            "headers": {}, "timeout": 10, "verify_tls": True, "ssl_warn_days": 14, "retries": 2, "public": False}
+            "headers": {}, "timeout": 10, "verify_tls": True, "ssl_warn_days": 14, "retries": 2, "public": False,
+            "group": "", "slow_ms": 0, "notify": True}
+MAX_PAUSE = 7 * 86400       # manutenzione al massimo per una settimana
 
 
 class Result(NamedTuple):
@@ -91,8 +93,13 @@ def _int_in(v, lo: int, hi: int, label: str) -> int:
 def validate_options(kind: str, opts: dict | None) -> dict:
     """Ripulisce e controlla le opzioni. Ritorna solo quelle valide, con i valori predefiniti completati."""
     o = {**DEFAULTS, **{k: v for k, v in (opts or {}).items() if k in DEFAULTS}}
+    group = " ".join(str(o["group"] or "").split())
+    if len(group) > 40:
+        raise ValueError("Il nome del progetto può avere al massimo 40 caratteri")
     out: dict = {"retries": _int_in(o["retries"], 1, 5, "Tentativi prima dell'avviso"),
-                 "timeout": _int_in(o["timeout"], 1, 30, "Timeout"), "public": bool(o["public"])}
+                 "timeout": _int_in(o["timeout"], 1, 30, "Timeout"), "public": bool(o["public"]),
+                 "group": group, "notify": bool(o["notify"]),
+                 "slow_ms": _int_in(o["slow_ms"] or 0, 0, 60000, "Soglia di risposta lenta")}
     if kind == "tcp":
         return out
     method = str(o["method"]).upper()
@@ -215,6 +222,11 @@ def run_check(kind: str, target: str, timeout: float | None = None, opts: dict |
         return Result(False, None, (str(e) or e.__class__.__name__)[:120])
 
 
+def paused(c: dict, now: float) -> bool:
+    """In manutenzione: niente controlli e niente avvisi fino a paused_until."""
+    return bool(c.get("paused_until")) and c["paused_until"] > now
+
+
 def fmt_duration(sec: int) -> str:
     if sec < 120:
         return f"{sec} s"
@@ -260,7 +272,8 @@ class Monitor:
 
     def tick(self, now: float | None = None) -> None:
         now = now if now is not None else time.time()
-        due = [c for c in db.list_checks() if c["enabled"] and now - self.last_run.get(c["id"], 0) >= c["interval"]]
+        due = [c for c in db.list_checks() if c["enabled"] and not paused(c, now)
+               and now - self.last_run.get(c["id"], 0) >= c["interval"]]
         for c in due:
             self.last_run[c["id"]] = now
         if not due:
@@ -278,6 +291,17 @@ class Monitor:
                 self.last_cert.pop(check_id, None)
                 self._record(c, self._execute(c, now), int(now))
 
+    def run_all(self) -> int:
+        """«Controlla tutti ora»: i controlli attivi e non in manutenzione, in parallelo."""
+        now = time.time()
+        due = [c for c in db.list_checks() if c["enabled"] and not paused(c, now)]
+        for c in due:
+            self.last_run[c["id"]] = now
+            self.last_cert.pop(c["id"], None)
+        for c, res in zip(due, self.pool.map(lambda c: self._execute(c, now), due)):
+            self._record(c, res, int(now))
+        return len(due)
+
     def forget(self, check_id: int) -> None:
         for d in (self.state, self.last_run, self.last_cert):
             d.pop(check_id, None)
@@ -285,33 +309,59 @@ class Monitor:
     def _alerts_on(self) -> bool:
         return alerts.load_settings().get("monitor_alerts", True)
 
+    def _emit(self, c: dict, level: str, msg: str, ts: int) -> None:
+        """Avvisi spenti in Sistema: niente. Avvisi spenti solo per questo controllo: resta l'evento, senza Telegram né webhook."""
+        if not self._alerts_on() or paused(c, ts):      # in manutenzione anche «Controlla ora» resta in silenzio
+            return
+        if (c.get("opts") or {}).get("notify", True):
+            self.notify(level, "monitor", msg, ts)
+        else:
+            db.add_event(level, "monitor", msg, ts)
+
     def _record(self, c: dict, res, ts: int) -> None:
         ok, ms, err = res[0], res[1], res[2]
         cert = res[3] if len(res) > 3 else None
         cid, opts = c["id"], c.get("opts") or {}
         retries = int(opts.get("retries", 2))
+        slow_ms = int(opts.get("slow_ms", 0) or 0)
         db.insert_check_result(cid, ts, ok, ms, err)
         st = self.state.get(cid)
         if st is None:
-            st = {"fails": 0, "down": db.open_incident_id(cid) is not None, "first_fail": None, "cert_warned": False}
+            st = {"fails": 0, "down": db.open_incident_id(cid) is not None, "first_fail": None, "cert_warned": False,
+                  "slow": False, "slow_n": 0}
         st.update(ok=ok, ms=ms, err=err, ts=ts)
         if cert is not None:
             st["cert_days"] = cert
+        if paused(c, ts):
+            # manutenzione («Controlla ora» a mano): si mostra il risultato, ma un fermo previsto non apre interruzioni
+            self.state[cid] = st
+            return
         if ok:
             if st["down"]:
                 dur = db.close_incident(cid, ts)
-                if self._alerts_on():
-                    tail = f" dopo {fmt_duration(dur)}" if dur else ""
-                    self.notify("info", "monitor", f"«{c['name']}» è di nuovo raggiungibile{tail}", ts)
+                tail = f" dopo {fmt_duration(dur)}" if dur else ""
+                self._emit(c, "info", f"«{c['name']}» è di nuovo raggiungibile{tail}", ts)
             st.update(fails=0, down=False, first_fail=None)
+            # lento: tante risposte di fila sopra la soglia quanti gli errori che fanno scattare l'avviso
+            if slow_ms and ms is not None and ms > slow_ms:
+                st["slow_n"] += 1
+                if st["slow_n"] >= retries and not st["slow"]:
+                    st["slow"] = True
+                    self._emit(c, "warn", f"«{c['name']}» risponde lentamente: {round(ms)} ms (soglia {slow_ms} ms)", ts)
+            else:
+                st["slow_n"] = 0
+                if st["slow"]:
+                    st["slow"] = False
+                    if slow_ms:
+                        self._emit(c, "info", f"«{c['name']}» risponde di nuovo in tempo ({round(ms or 0)} ms)", ts)
         else:
+            st.update(slow=False, slow_n=0)            # se non risponde, l'avviso giusto è quello di irraggiungibilità
             st["fails"] += 1
             st["first_fail"] = st["first_fail"] or ts
             if st["fails"] >= retries and not st["down"]:
                 st["down"] = True
                 db.open_incident(cid, st["first_fail"], err)
-                if self._alerts_on():
-                    self.notify("warn", "monitor", f"«{c['name']}» non è raggiungibile ({err or 'errore'})", ts)
+                self._emit(c, "warn", f"«{c['name']}» non è raggiungibile ({err or 'errore'})", ts)
             # dopo un errore si ricontrolla presto, per confermarlo (o smentirlo) senza aspettare l'intervallo intero
             if not st["down"]:
                 self.last_run[cid] = ts - c["interval"] + min(c["interval"], RETRY_DELAY)
@@ -321,8 +371,7 @@ class Monitor:
             if days <= warn_days and not st["cert_warned"]:
                 st["cert_warned"] = True
                 what = "è scaduto" if days < 0 else f"scade tra {days} giorni"
-                if self._alerts_on():
-                    self.notify("warn", "monitor", f"Il certificato di «{c['name']}» {what}", ts)
+                self._emit(c, "warn", f"Il certificato di «{c['name']}» {what}", ts)
             elif days > warn_days:
                 st["cert_warned"] = False
         self.state[cid] = st

@@ -3,7 +3,7 @@ import logging
 import threading
 import time
 
-from . import alerts, config, db, docker_api, system
+from . import alerts, config, db, docker_api, episodes, system
 
 log = logging.getLogger("collector")
 
@@ -20,6 +20,7 @@ class Collector:
     def __init__(self):
         self.latest: dict = {}
         self.engine = alerts.AlertEngine()
+        self.episodes = episodes.Tracker()
         self.flags: dict = {}
         self.pi: dict = {}
         self._buf: list[dict] = []        # campioni live in attesa di diventare un campione raw
@@ -39,6 +40,10 @@ class Collector:
     # -- avvio / arresto -------------------------------------------------
     def start(self) -> None:
         system.snapshot()  # innesca i contatori (cpu_percent, rete)
+        try:
+            self.episodes.start()
+        except Exception:
+            log.exception("chiusura degli episodi rimasti aperti non riuscita")
         self._stop.clear()
         self._last_raw = 0.0
         self._thread = threading.Thread(target=self._run, name="collector", daemon=True)
@@ -49,6 +54,10 @@ class Collector:
         if self._thread:
             self._thread.join(timeout=5)
         self._flush_minute()
+        try:
+            self.episodes.flush(time.time())
+        except Exception:
+            log.exception("salvataggio degli episodi in corso non riuscito")
 
     def _run(self) -> None:
         while not self._stop.wait(config.LIVE_INTERVAL):
@@ -69,6 +78,10 @@ class Collector:
             self.flags = self.pi.get("flags", {})
             self._last_pi = now
         self.engine.feed(snap, self.flags, now)
+        try:
+            self.episodes.feed(snap, now)
+        except Exception:
+            log.exception("errore nel rilevamento degli episodi di carico")
 
         if now - self._last_raw >= config.SAMPLE_INTERVAL:
             self._write_sample(now)

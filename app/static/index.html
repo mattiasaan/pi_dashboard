@@ -106,7 +106,11 @@
         <span class="grow"></span>
         <button class="btn" id="csv" type="button">Scarica CSV</button>
       </div>
-      <div class="grid g2" id="hist-grid"></div>
+      <div class="panel" id="ep-panel">
+        <div class="panel-head"><h2>Episodi di carico</h2><span class="sub" id="ep-sub"></span></div>
+        <div id="ep-list"><p class="muted" style="margin:0">Caricamento…</p></div>
+      </div>
+      <div class="grid g2 mt" id="hist-grid"></div>
     </section>
 
     <!-- PROCESSI -->
@@ -179,9 +183,20 @@
     <!-- MONITOR -->
     <section class="tab" id="tab-monitor" hidden>
       <h1>Monitor</h1>
-      <p class="lead">Controlla che Internet, i tuoi siti, le tue API (health endpoint) e gli altri dispositivi rispondano. Ricevi un avviso quando uno smette di rispondere e quando torna a posto.</p>
-      <div class="toolbar"><span class="grow"></span><button class="btn primary" id="chk-add" type="button">Aggiungi controllo</button></div>
-      <div id="chk-list" class="grid g-cards"></div>
+      <p class="lead">Controlla che Internet, i tuoi siti, le tue API (health endpoint) e gli altri dispositivi rispondano. Ricevi un avviso quando uno smette di rispondere, quando diventa lento e quando torna a posto. Durante un aggiornamento mettilo in manutenzione: niente avvisi.</p>
+      <div class="toolbar">
+        <div class="seg scroll" id="chk-filter" role="group" aria-label="Filtra controlli">
+          <button type="button" data-f="all" aria-pressed="true">Tutti <span class="n" id="chk-n-all"></span></button>
+          <button type="button" data-f="problems" aria-pressed="false">Con problemi <span class="n" id="chk-n-bad"></span></button>
+          <button type="button" data-f="paused" aria-pressed="false">In pausa <span class="n" id="chk-n-pause"></span></button>
+        </div>
+        <input type="search" id="chk-q" placeholder="Cerca controllo o progetto" aria-label="Cerca controlli" class="grow-min">
+        <span class="grow"></span>
+        <button class="btn" id="chk-runall" type="button">Controlla tutti ora</button>
+        <button class="btn primary" id="chk-add" type="button">Aggiungi controllo</button>
+      </div>
+      <div id="chk-list"></div>
+      <datalist id="chk-groups"></datalist>
     </section>
 
     <!-- SISTEMA -->
@@ -195,7 +210,7 @@
         <div class="panel"><div class="panel-head"><h2>Rete</h2></div><div class="rows" id="sys-net"></div></div>
         <div class="panel"><div class="panel-head"><h2>Spazio usato da Docker</h2><button class="btn sm" id="dk-calc" type="button">Calcola</button></div>
           <div id="dk-body" class="rows"><p class="muted" style="margin:0">Il calcolo può richiedere qualche secondo.</p></div></div>
-        <div class="panel"><div class="panel-head"><h2>Soglie degli avvisi</h2><span class="sub" id="tg-note"></span></div>
+        <div class="panel"><div class="panel-head"><h2>Soglie degli avvisi e degli episodi</h2><span class="sub" id="tg-note"></span></div>
           <form id="alert-form">
             <div class="form-grid" id="alert-fields"></div>
             <div class="actions-row">
@@ -223,7 +238,7 @@
     <!-- EVENTI -->
     <section class="tab" id="tab-eventi" hidden>
       <h1>Eventi</h1>
-      <p class="lead">Avvisi, azioni fatte dalla dashboard e cambi di stato dei container.</p>
+      <p class="lead">Avvisi, azioni fatte dalla dashboard, cambi di stato dei container ed episodi di carico.</p>
       <div class="toolbar">
         <div class="seg scroll" id="ev-filter" role="group" aria-label="Filtra per gravità">
           <button type="button" data-l="" aria-pressed="true">Tutti</button>
@@ -234,8 +249,10 @@
         <select id="ev-kind" aria-label="Filtra per origine">
           <option value="">Tutte le origini</option><option value="alert">Soglie</option><option value="container">Container</option>
           <option value="monitor">Monitor</option><option value="process">Processi</option><option value="power">Alimentazione</option>
-          <option value="auth">Accessi</option><option value="system">Sistema</option>
+          <option value="auth">Accessi</option><option value="system">Sistema</option><option value="load">Carico</option>
         </select>
+        <span class="grow"></span>
+        <button class="btn danger" id="ev-clear" type="button">Cancella eventi</button>
       </div>
       <div class="panel flush"><div class="tbl-wrap">
         <table><thead><tr><th>Quando</th><th>Gravità</th><th class="hide-sm">Origine</th><th>Messaggio</th></tr></thead><tbody id="ev-body"></tbody></table>
@@ -324,7 +341,10 @@
 <dialog id="dlg-check" class="sheet"><form id="chk-form" method="dialog" novalidate>
   <h2 id="chk-title">Nuovo controllo</h2>
   <div class="chips" id="chk-presets" aria-label="Esempi"></div>
-  <div class="field"><label for="chk-name">Nome</label><input id="chk-name" type="text" maxlength="40" required placeholder="Es. Il mio sito"></div>
+  <div class="form-grid">
+    <div class="field"><label for="chk-name">Nome</label><input id="chk-name" type="text" maxlength="40" required placeholder="Es. API"></div>
+    <div class="field"><label for="chk-group">Progetto (facoltativo)</label><input id="chk-group" type="text" maxlength="40" list="chk-groups" autocomplete="off" placeholder="Es. Il mio sito"></div>
+  </div>
   <div class="form-grid">
     <div class="field"><label for="chk-kind">Tipo</label>
       <select id="chk-kind"><option value="health">Health endpoint (JSON)</option><option value="http">Pagina web (http/https)</option><option value="tcp">Porta TCP (host:porta)</option></select></div>
@@ -342,11 +362,13 @@
       <div class="field" data-for="http"><label for="chk-method">Metodo</label><select id="chk-method"><option>GET</option><option>HEAD</option></select></div>
       <div class="field"><label for="chk-timeout">Timeout (secondi)</label><input id="chk-timeout" type="number" inputmode="numeric" min="1" max="30" value="10"></div>
       <div class="field"><label for="chk-retries">Errori di fila prima dell'avviso</label><input id="chk-retries" type="number" inputmode="numeric" min="1" max="5" value="2"></div>
+      <div class="field"><label for="chk-slow">Lento se risponde in più di (ms)</label><input id="chk-slow" type="number" inputmode="numeric" min="0" max="60000" step="50" placeholder="0 = mai"></div>
       <div class="field" data-for="http health"><label for="chk-cert">Avviso scadenza certificato (giorni)</label><input id="chk-cert" type="number" inputmode="numeric" min="0" max="90" value="14"></div>
     </div>
     <div class="field" data-for="http health"><label for="chk-headers">Intestazioni (una per riga, «Nome: valore»)</label>
       <textarea id="chk-headers" rows="3" placeholder="Authorization: Bearer ..." autocapitalize="off" spellcheck="false"></textarea></div>
     <label class="switch" data-for="http health"><input type="checkbox" id="chk-tls" checked><span class="track"></span><span>Verifica il certificato HTTPS</span></label>
+    <label class="switch"><input type="checkbox" id="chk-notify" checked><span class="track"></span><span>Invia i suoi avvisi su Telegram e webhook (spento: solo negli Eventi)</span></label>
     <label class="switch"><input type="checkbox" id="chk-public"><span class="track"></span><span>Mostra nella pagina di stato</span></label>
   </details>
   <p class="err" id="chk-err" role="alert"></p>
@@ -362,7 +384,9 @@
   <div class="chart-box"><canvas id="cdt-chart" role="img" aria-label="Tempo di risposta"></canvas></div>
   <h2 style="margin-top:18px">Interruzioni</h2>
   <div id="cdt-inc" class="rows"></div>
-  <div class="actions wrap"><button class="btn" id="cdt-edit" type="button">Modifica</button><button class="btn" id="cdt-run" type="button">Controlla ora</button></div>
+  <h2 style="margin-top:18px">Manutenzione</h2>
+  <div id="cdt-pause" class="pause-row"></div>
+  <div class="actions wrap"><button class="btn" id="cdt-edit" type="button">Modifica</button><button class="btn" id="cdt-dup" type="button">Duplica</button><button class="btn" id="cdt-run" type="button">Controlla ora</button></div>
 </dialog>
 
 <dialog id="dlg-port" class="sheet"><form id="pf-form" method="dialog" novalidate>

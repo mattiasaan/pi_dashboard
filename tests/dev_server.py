@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("DASH_PASSWORD", "segreta")
 os.environ.setdefault("HOST_ROOT", "/nonexistent")
 
-from app import config, db  # noqa: E402
+from app import config, db, episodes  # noqa: E402
 from tests import fake_docker  # noqa: E402
 
 config.ensure_runtime()
@@ -19,13 +19,28 @@ random.seed(3)
 now = int(time.time())
 
 
+# episodi di carico di esempio: [inizio, fine) in secondi fa, con la CPU o la memoria alte in quei momenti
+EP_CPU = (2 * 3600 + 23 * 60, 2 * 3600)
+EP_MEM = (26 * 3600, 25 * 3600 + 45 * 60)
+EP_OLD = (5 * 86400 + 40 * 60, 5 * 86400)
+
+
 def vals(t):
     day = math.sin((t % 86400) / 86400 * 2 * math.pi - 1.5)
     cpu = max(2, 18 + 14 * day + random.random() * 12)
-    return {"cpu": cpu, "mem": 38 + 6 * day + random.random() * 2, "swap": 3 + random.random(),
-            "temp": 44 + cpu * 0.35 + random.random() * 2, "load1": cpu / 25, "disk": 41.0,
+    mem = 38 + 6 * day + random.random() * 2
+    ago = now - t
+    if EP_CPU[1] <= ago < EP_CPU[0] or EP_OLD[1] <= ago < EP_OLD[0]:
+        cpu = 90 + random.random() * 10
+    if EP_MEM[1] <= ago < EP_MEM[0]:
+        mem = 88 + random.random() * 7
+    temp = 44 + cpu * 0.35 + random.random() * 2
+    fan = 0 if temp < 55 else min(100, (temp - 50) * 7)       # come l'Active Cooler: ferma sotto i 55 °C
+    return {"cpu": cpu, "mem": mem, "swap": 3 + random.random(),
+            "temp": temp, "load1": cpu / 25, "disk": 41.0,
             "net_rx": max(0, 80_000 + 400_000 * random.random() * (1 + day)), "net_tx": 30_000 + 90_000 * random.random(),
-            "disk_r": 20_000 * random.random(), "disk_w": 150_000 * random.random(), "freq": 1500.0}
+            "disk_r": 20_000 * random.random(), "disk_w": 150_000 * random.random(), "freq": 1500.0,
+            "fan_rpm": round(fan * 85), "fan_pct": round(fan)}
 
 
 for t in range(now - 30 * 86400, now, 60):
@@ -40,15 +55,50 @@ db.add_event("info", "alert", "Rientrato: Temperatura alta", now - 3800)
 db.add_event("crit", "container", "Il container «nextcloud» si è fermato (codice 137)", now - 900)
 db.add_event("info", "container", "Container «pihole» riavviato dalla dashboard", now - 300)
 
-# controlli di esempio con storico
-for name, kind, target, ok_rate in (("Internet", "tcp", "1.1.1.1:443", 1.0), ("Router", "tcp", "192.168.1.1:80", 0.97), ("Immich", "http", "https://raspbot.example.ts.net", 1.0)):
-    cid = db.add_check(name, kind, target, 60)
+# episodi di carico di esempio (CPU con ffmpeg di Immich, memoria con java, uno vecchio interrotto da un riavvio)
+MB = 1024 ** 2
+for kind, (a, b), peak, avg, procs in (
+        ("cpu", EP_CPU, 100.0, 94.2, [
+            {"pid": 48211, "name": "ffmpeg", "cmd": "/usr/lib/jellyfin-ffmpeg/ffmpeg -i /photos/video/IMG_4410.MOV -c:v h264 -preset veryfast",
+             "user": "root", "cpu": 71.5, "cores": 2.86, "rss": 410 * MB, "container": "immich_server"},
+            {"pid": 1302, "name": "python3", "cmd": "python3 /home/pi/prove/server.py", "user": "pi", "cpu": 9.8, "cores": 0.39, "rss": 60 * MB},
+            {"pid": 922, "name": "node", "cmd": "node /home/pi/bot-telegram/index.js", "user": "pi", "cpu": 3.1, "cores": 0.12,
+             "rss": 120 * MB, "unit": "bot-telegram"}]),
+        ("mem", EP_MEM, 95.1, 90.4, [
+            {"pid": 3021, "name": "java", "cmd": "java -Xmx3g -jar /srv/minecraft/server.jar nogui", "user": "pi", "cpu": 22.0,
+             "cores": 0.88, "rss": 2900 * MB, "unit": "minecraft"},
+            {"pid": 1210, "name": "immich", "cmd": "immich", "user": "root", "cpu": 2.0, "cores": 0.08, "rss": 640 * MB,
+             "container": "immich_server"}]),
+        ("cpu", EP_OLD, 100.0, 97.0, [
+            {"pid": 7781, "name": "cc1plus", "cmd": "/usr/lib/gcc/aarch64-linux-gnu/12/cc1plus -O2 src/main.cpp", "user": "pi",
+             "cpu": 88.0, "cores": 3.52, "rss": 900 * MB}])):
+    eid = db.episode_open(kind, now - a, 85, now - b)
+    db.episode_update(eid, now - b, peak, avg, procs, end=now - b)
+    if (a, b) == EP_OLD:
+        db._c().execute("UPDATE episodes SET interrupted = 1 WHERE id = ?", (eid,))
+        db._c().commit()
+    db.add_event("warn", "load", episodes.describe({"kind": kind, "start": now - a, "end": now - b, "threshold": 85,
+                                                    "peak": peak, "avg": avg, "procs": procs,
+                                                    "interrupted": (a, b) == EP_OLD}), now - b)
+
+# controlli di esempio con storico, raggruppati per progetto
+for name, kind, target, ok_rate, group in (("Internet", "tcp", "1.1.1.1:443", 1.0, "Rete di casa"),
+                                           ("Router", "tcp", "192.168.1.1:80", 0.97, "Rete di casa"),
+                                           ("Immich", "http", "https://raspbot.example.ts.net", 1.0, "immich")):
+    cid = db.add_check(name, kind, target, 60, {"group": group})
     for i in range(60):
         ok = random.random() < ok_rate
         db.insert_check_result(cid, now - (60 - i) * 60, ok, 8 + random.random() * 30 if ok else None, None if ok else "timeout")
+    if name == "Router":
+        db.set_check_pause(cid, now + 3600)          # in manutenzione per un'ora
 bad = db.add_check("NAS", "tcp", "192.168.1.50:445", 60)
 for i in range(60):
     db.insert_check_result(bad, now - (60 - i) * 60, i < 40, 12.0 if i < 40 else None, None if i < 40 else "timeout")
+# risponde sempre, ma oltre la soglia: diventa «Lento»
+slow = db.add_check("API ricette", "http", "http://127.0.0.1:8099/api/health", 30,
+                    {"group": "ricette", "slow_ms": 1, "retries": 1, "notify": False, "expect_status": "200-399"})
+for i in range(60):
+    db.insert_check_result(slow, now - (60 - i) * 60, True, 3 + random.random() * 4, None)
 db.set_setting("autorestart", {"pihole": {"enabled": True}})
 
 fake_docker.install()
@@ -107,7 +157,7 @@ db.set_setting(ports.USER_KEY, {
     "port:tcp/3000": {"project": "Bot Telegram", "note": "Riceve i webhook del bot"},
     "ts:https://nas.tail1234.ts.net": {"project": "NAS", "manual": True, "target": "Synology DSM, porta 5001"},
 })
-db.add_check("Dashboard via Tailscale", "http", "https://raspberrypi.tail1234.ts.net", 60)
+db.add_check("Dashboard via Tailscale", "http", "https://raspberrypi.tail1234.ts.net", 60, {"group": "pi-dashboard"})
 
 import uvicorn  # noqa: E402
 uvicorn.run("app.main:app", host="127.0.0.1", port=int(os.environ.get("PORT", "8099")), log_level="warning")

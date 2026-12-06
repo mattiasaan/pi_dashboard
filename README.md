@@ -7,12 +7,13 @@ A dark, minimal web dashboard for your Raspberry Pi, in a single Docker containe
 ## Features
 
 - **Overview**: CPU total and per core, memory and swap, temperature, frequency, disk, network, disk I/O, load average. Live every 2 seconds, with sparklines.
-- **History**: 1 hour to 30 days of CPU, memory, temperature, network, I/O, load, frequency and disk, with average / min / max and CSV export. Gaps (Pi switched off) show as gaps, not as fake lines.
+- **History**: 1 hour to 30 days of CPU, memory, temperature, fan speed, network, I/O, load, frequency and disk, with average / min / max and CSV export. Gaps (Pi switched off) show as gaps, not as fake lines.
+- **Load episodes** (in History): when CPU or memory stay above 85 % for at least 10 minutes the dashboard records start, end, average, peak and the processes behind it (CPU in cores, memory, command, container or systemd service). Episodes show as orange bands on the charts and are also logged in Events; one cut short by a reboot (out of memory, for example) is kept. Thresholds and duration are set in **System**; kept for 90 days.
 - **Processes**: search, sort, group by name, details (command, user, memory, open files, listening ports), terminate / kill / pause / resume. PID 1 and the dashboard itself are protected.
 - **Docker**: every container including stopped ones, grouped by Compose project; start, stop, restart, **remove** (stopped ones only, like `docker rm`), bulk actions, details, live logs, per-container **auto-restart**, disk usage and a safe prune (never touches containers or volumes).
 - **Ports and links**: every port in use on the Pi, grouped by project, with what uses it (container, systemd service, program) and where it can be reached from (every network, Tailscale only, the Pi only); Tailscale Serve and Funnel links; conflict warnings; a free-port finder; names, notes, reserved ports and links you add by hand. See [below](#ports-and-links).
 - **Monitor** (uptime-robot style): see [below](#monitor).
-- **Alerts**: temperature, CPU, memory, disk, under-voltage, throttling, containers that stop or become unhealthy, monitor checks that fail. In the dashboard, by Telegram and/or a generic webhook (ntfy, Discord, Slack, Home Assistant). Each alert fires only after the condition lasts, and reports when it clears.
+- **Alerts**: temperature, CPU, memory, disk, under-voltage, throttling, containers that stop or become unhealthy, monitor checks that fail or become slow. In the dashboard, by Telegram and/or a generic webhook (ntfy, Discord, Slack, Home Assistant). Each alert fires only after the condition lasts, and reports when it clears.
 - **System**: model, OS, power status, fan speed (Pi 5), disks with a "full in N days" forecast, network interfaces, database backup download, reboot and shutdown (password asked again).
 - **Any screen**: phone (bottom bar), tablet (icon rail), desktop (sidebar). A kiosk mode (`/#schermo`) for a wall tablet that keeps the screen awake. Installable as an app (needs HTTPS).
 
@@ -104,6 +105,11 @@ Options (under *Advanced options*): accepted status codes (default `200-399`, fo
 - After a failure the check is repeated after 30 seconds instead of waiting the full interval, so a real outage is confirmed quickly and a blip is dismissed quickly.
 - Each check keeps response time, uptime over 24 hours and 7 days, and a list of incidents (start, duration, error) for 90 days. Click a check for the chart.
 - An alert is sent when it goes down and another with the downtime when it recovers.
+- **Projects**: give the checks of one of your sites (API, page, database) the same project and they are shown together with the project status on top. *With problems* and *Paused* filters, search, problems always first.
+- **Slow**: with a threshold in milliseconds the check becomes "slow" when responses stay above it as many times in a row as the failures that trigger an alert; one alert when that happens, one when it is fast again.
+- **Maintenance**: during an update pause a check, or a whole project, for 15 minutes, 1, 4 or 24 hours. No checks, no alerts, no incidents; it resumes by itself (or with *Resume*). The status page shows "maintenance".
+- **Muted alerts** per check: still logged in Events, not sent to Telegram or the webhook.
+- *Check all now*, and *Duplicate* in the detail view to create similar checks quickly.
 
 **Status page** (optional). With `STATUS_PAGE=true`, `/status` shows a read-only page with the checks marked as public: name, state, uptime, a small history. No login, no addresses. It is still reachable only from `ALLOWED_NETWORKS`.
 
@@ -168,7 +174,7 @@ Browser ── HTTP ──> FastAPI (one process, one worker)
 
 Reboot and shutdown: the container is not privileged. It asks Docker to run a short-lived helper container from the same image, with the permissions to enter PID 1's namespaces and run `systemctl reboot` or `poweroff`.
 
-Data (`./data/metrics.db`, SQLite in WAL mode): 10-second samples for 6 hours, 1-minute averages for 30 days, events for 30 days, settings forever, monitor results for 7 days, incidents for 90 days. About 5 MB for 30 days, few writes to the SD card. Back up by copying the file, or download it from **System**.
+Data (`./data/metrics.db`, SQLite in WAL mode): 10-second samples for 6 hours, 1-minute averages for 30 days, events for 30 days (they can be deleted from **Events**, all or only the filtered ones), settings forever, monitor results for 7 days, incidents and load episodes for 90 days. About 5 MB for 30 days, few writes to the SD card. Back up by copying the file, or download it from **System**.
 
 ## Security
 
@@ -189,9 +195,11 @@ All `/api/*` routes need the login cookie, except `/api/login`, `/api/health` an
 | `GET /api/checks`, `POST /api/checks` | List and create monitor checks |
 | `GET /api/checks/{id}`, `PUT /api/checks/{id}`, `DELETE /api/checks/{id}` | Detail (chart, incidents), edit, delete |
 | `POST /api/checks/{id}/enabled`, `POST /api/checks/{id}/run` | Pause, run now |
+| `POST /api/checks-run`, `POST /api/checks-pause` (`{"ids": [1, 2], "minutes": 60}`, `0` resumes) | Run all now, maintenance |
 | `GET /api/status`, `GET /status` | Public status page (only with `STATUS_PAGE=true`) |
 | `GET /api/ports?refresh=1`, `PUT /api/ports/user`, `DELETE /api/ports/user?key=port:tcp/8080` | Ports and Tailscale links, your names, notes and reservations |
-| `GET /api/events`, `GET/PUT /api/settings`, `POST /api/settings/test-telegram`, `POST /api/settings/test-webhook` | Events, thresholds, notification tests |
+| `GET /api/episodes?range=24h` | Load episodes with their processes |
+| `GET /api/events`, `DELETE /api/events?level=&kind=`, `GET/PUT /api/settings`, `POST /api/settings/test-telegram`, `POST /api/settings/test-webhook` | Events, thresholds, notification tests |
 | `POST /api/power` | Reboot or shutdown (password in the body) |
 | `GET /api/db/download` | Consistent copy of the database |
 
@@ -210,7 +218,7 @@ Python 3.11 or newer, any OS:
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check . && pytest                       # 97 tests, no Pi or Docker needed
+ruff check . && pytest                       # 109 tests, no Pi or Docker needed
 
 DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # sample data + fake Docker
 ```
@@ -218,7 +226,7 @@ DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # samp
 The frontend is plain JavaScript with no build step. See [CONTRIBUTING.md](CONTRIBUTING.md). Layout:
 
 ```
-app/            main.py (routes), collector.py, monitor.py, alerts.py, docker_api.py, system.py, ports.py,
+app/            main.py (routes), collector.py, episodes.py, monitor.py, alerts.py, docker_api.py, system.py, ports.py,
                 db.py, auth.py, netguard.py, config.py, static/ (HTML, CSS, JS, vendored Chart.js and font)
 tests/          pytest suite, fake Docker, dev server with sample data
 .github/        CI (tests, lint, multi-arch image build), release workflow, issue and PR templates

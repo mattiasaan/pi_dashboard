@@ -13,10 +13,13 @@ DEFAULTS = {
     "mem_high": 90, "disk_high": 90,
     "power_alerts": True, "container_alerts": True, "monitor_alerts": True,
     "telegram": True, "webhook": True,
+    # episodi di carico nello Storico: CPU o memoria oltre la soglia per almeno N minuti, con i processi responsabili
+    "episodes": True, "ep_cpu": 85, "ep_mem": 85, "ep_minutes": 10,
 }
 LIMITS = {
     "temp_warn": (40, 100), "temp_crit": (40, 110), "cpu_high": (10, 100), "cpu_secs": (10, 3600),
     "mem_high": (10, 100), "disk_high": (10, 100),
+    "ep_cpu": (10, 100), "ep_mem": (10, 100), "ep_minutes": (1, 240),
 }
 
 

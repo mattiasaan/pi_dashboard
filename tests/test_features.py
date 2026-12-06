@@ -355,11 +355,15 @@ def test_keyword_status_headers_head_redirect(health_server):
 
 def test_validate_options_rejects_bad_input():
     v = mon.validate_options
-    assert v("tcp", {"keyword": "ignorata", "retries": 3}) == {"retries": 3, "timeout": 10, "public": False}
+    assert v("tcp", {"keyword": "ignorata", "retries": 3}) == {"retries": 3, "timeout": 10, "public": False,
+                                                              "group": "", "notify": True, "slow_ms": 0}
+    assert v("tcp", {"group": "  Il   mio sito ", "slow_ms": 800, "notify": False}) == {
+        "retries": 2, "timeout": 10, "public": False, "group": "Il mio sito", "notify": False, "slow_ms": 800}
     for bad in [{"method": "POST"}, {"expect_status": "abc"}, {"expect_status": "99-200"}, {"timeout": 0},
                 {"timeout": 31}, {"retries": 9}, {"json_path": "a b"}, {"keyword": "x" * 101},
                 {"headers": {"X": "a\nb"}}, {"headers": {f"H{i}": "v" for i in range(6)}},
-                {"method": "HEAD", "keyword": "x"}, {"ssl_warn_days": 400}]:
+                {"method": "HEAD", "keyword": "x"}, {"ssl_warn_days": 400}, {"group": "x" * 41},
+                {"slow_ms": -1}, {"slow_ms": 70000}]:
         with pytest.raises(ValueError):
             v("http", bad)
     assert mon.parse_status_spec("200-299, 404") == [(200, 299), (404, 404)]

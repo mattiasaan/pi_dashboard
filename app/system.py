@@ -261,6 +261,7 @@ def snapshot() -> dict:
     except Exception:
         dio = None
     dr, dw = _disk.rate((dio.read_bytes, dio.write_bytes)) if dio else (0.0, 0.0)
+    fan = fan_info() or {}
     return {
         "ts": int(time.time()),
         "cpu": cpu,
@@ -277,6 +278,7 @@ def snapshot() -> dict:
         "disk": root_disk_percent(),
         "net_rx": round(rx), "net_tx": round(tx),
         "disk_r": round(dr), "disk_w": round(dw),
+        "fan_rpm": fan.get("rpm"), "fan_pct": fan.get("percent"),
         "uptime": int(time.time() - psutil.boot_time()),
     }
 

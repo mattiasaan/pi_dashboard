@@ -18,12 +18,12 @@ async function load() {
     const d = await r.json();
     document.title = d.title; $('title').textContent = d.title;
     document.getElementById('title').textContent = d.title;
-    const bad = d.checks.filter((c) => c.ok === false).length;
+    const bad = d.checks.filter((c) => c.ok === false && !c.paused).length;
     document.getElementById('sbn').innerHTML = !d.checks.length ? ICON.off + 'Nessun servizio da mostrare'
       : bad ? ICON.crit + (bad === 1 ? 'Un servizio non risponde' : `${bad} servizi non rispondono`)
       : ICON.good + 'Tutti i servizi funzionano';
     document.getElementById('list').innerHTML = d.checks.map((c) => `<section class="panel svc">
-      <div class="row"><span class="nm">${esc(c.name)}</span><span>${c.ok ? ICON.good + ' Funziona' : c.ok === false ? ICON.crit + ' Non risponde' : ICON.off + ' In attesa'}</span></div>
+      <div class="row"><span class="nm">${esc(c.name)}</span><span>${c.paused ? ICON.off + ' In manutenzione' : c.ok ? ICON.good + ' Funziona' : c.ok === false ? ICON.crit + ' Non risponde' : ICON.off + ' In attesa'}</span></div>
       ${strip(c.history)}
       <div class="meta">Disponibilità: ${pct(c.uptime24h)} (24 ore), ${pct(c.uptime7d)} (7 giorni)${c.ok && c.ms != null ? `, risposta ${Math.round(c.ms)} ms` : ''}</div></section>`).join('');
     document.getElementById('foot').textContent = 'Aggiornato alle ' + new Date(d.now * 1000).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });

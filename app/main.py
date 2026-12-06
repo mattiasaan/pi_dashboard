@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from . import __version__, alerts, auth, config, db, docker_api, netguard, ports, system
 from .collector import collector
-from .monitor import MAX_CHECKS, monitor, validate_check, validate_options
+from .monitor import MAX_CHECKS, MAX_PAUSE, monitor, paused, validate_check, validate_options
 
 log = logging.getLogger("pi-dashboard")
 STATIC = Path(__file__).parent / "static"
@@ -122,6 +122,16 @@ def history(range: str = "1h"):
     if range not in RANGES:
         raise HTTPException(400, "Intervallo non valido")
     return db.history(RANGES[range])
+
+
+@app.get("/api/episodes", dependencies=api_dep)
+def episodes_list(range: str = "24h"):
+    """Episodi di CPU o memoria alte che toccano l'intervallo, con i processi responsabili."""
+    if range not in RANGES:
+        raise HTTPException(400, "Intervallo non valido")
+    s = alerts.load_settings()
+    return {"episodes": db.episodes(int(time.time()) - RANGES[range]),
+            "settings": {k: s[k] for k in ("episodes", "ep_cpu", "ep_mem", "ep_minutes")}}
 
 
 @app.get("/api/system", dependencies=api_dep)
@@ -351,8 +361,8 @@ def _check_out(c: dict, now: int) -> dict:
         ok = bool(last["ok"])
     else:
         ok = None
-    return {**c, "enabled": bool(c["enabled"]), "ok": ok,
-            "ms": st.get("ms", last.get("ms")), "err": st.get("err", last.get("err")),
+    return {**c, "enabled": bool(c["enabled"]), "ok": ok, "paused": paused(c, now),
+            "ms": st.get("ms", last.get("ms")), "err": st.get("err", last.get("err")), "slow": bool(st.get("slow")),
             "last": st.get("ts", last.get("ts")), "down": bool(st.get("down")), "cert_days": st.get("cert_days"),
             "uptime24h": db.check_uptime(c["id"], now - 86400), "uptime7d": db.check_uptime(c["id"], now - 7 * 86400),
             "history": [{"ts": r["ts"], "ok": bool(r["ok"]), "ms": r["ms"]} for r in hist]}
@@ -441,6 +451,47 @@ def checks_run(check_id: int):
     return {"ok": True}
 
 
+@app.post("/api/checks-run", dependencies=api_dep)
+def checks_run_all():
+    return {"ok": True, "count": monitor.run_all()}
+
+
+class PauseIn(BaseModel):
+    ids: list[int]
+    minutes: int          # 0 = riprendi subito
+
+
+@app.post("/api/checks-pause", dependencies=api_dep)
+def checks_pause(body: PauseIn):
+    """Manutenzione: niente controlli né avvisi per un po' (per esempio durante un aggiornamento)."""
+    if not 1 <= len(body.ids) <= MAX_CHECKS:
+        raise HTTPException(400, "Nessun controllo indicato")
+    if not 0 <= body.minutes * 60 <= MAX_PAUSE:
+        raise HTTPException(400, "La manutenzione può durare al massimo 7 giorni")
+    now = int(time.time())
+    until = now + body.minutes * 60 if body.minutes else None
+    names = {c["id"]: c["name"] for c in db.list_checks()}
+    done = [names[i] for i in dict.fromkeys(body.ids) if i in names and db.set_check_pause(i, until)]
+    if not done:
+        raise HTTPException(404, "Controllo non trovato")
+    if not until:                                   # riprende: si controlla subito
+        for i in body.ids:
+            monitor.last_run.pop(i, None)
+    who = ", ".join(f"«{n}»" for n in done)
+    db.add_event("info", "monitor", f"{who} in manutenzione per {_minutes_text(body.minutes)}"
+                 if until else f"Fine della manutenzione per {who}")
+    return {"ok": True, "paused_until": until}
+
+
+def _minutes_text(m: int) -> str:
+    """Una durata scritta come la direbbe una persona (il fuso orario del container può non essere quello di casa)."""
+    if m % 1440 == 0:
+        return "1 giorno" if m == 1440 else f"{m // 1440} giorni"
+    if m % 60 == 0:
+        return "1 ora" if m == 60 else f"{m // 60} ore"
+    return f"{m} minuti"
+
+
 # ------------------------------------------------------------------ pagina di stato (opzionale)
 @app.get("/api/status", include_in_schema=False)
 def public_status():
@@ -452,7 +503,7 @@ def public_status():
         if not c["enabled"] or not c["opts"].get("public"):
             continue
         o = _check_out(c, now)
-        items.append({"name": c["name"], "ok": o["ok"], "ms": o["ms"], "uptime24h": o["uptime24h"],
+        items.append({"name": c["name"], "ok": o["ok"], "ms": o["ms"], "paused": o["paused"], "uptime24h": o["uptime24h"],
                       "uptime7d": o["uptime7d"], "last": o["last"],
                       "history": [{"ts": h["ts"], "ok": h["ok"]} for h in o["history"][-40:]]})
     return {"title": config.STATUS_TITLE, "checks": items,
@@ -534,7 +585,20 @@ def test_telegram():
     return {"ok": True}
 
 
+def _event_filter(level: str | None, kind: str | None) -> tuple[str | None, str | None]:
+    return level if level in ("info", "warn", "crit") else None, kind if kind and kind.isalpha() else None
+
+
 @app.get("/api/events", dependencies=api_dep)
 def events(limit: int = 200, level: str | None = None, kind: str | None = None):
-    return {"events": db.events(max(1, min(limit, 1000)), level if level in ("info", "warn", "crit") else None,
-                                kind if kind and kind.isalpha() else None)}
+    return {"events": db.events(max(1, min(limit, 1000)), *_event_filter(level, kind))}
+
+
+@app.delete("/api/events", dependencies=api_dep)
+def events_delete(level: str | None = None, kind: str | None = None):
+    """Svuota il registro (o solo gli eventi del filtro). Resta una riga che dice chi l'ha svuotato e quando."""
+    lvl, knd = _event_filter(level, kind)
+    n = db.delete_events(lvl, knd)
+    what = "" if not (lvl or knd) else " (solo quelli del filtro)"
+    db.add_event("info", "system", f"{'Cancellato 1 evento' if n == 1 else f'Cancellati {n} eventi'} dalla dashboard{what}")
+    return {"ok": True, "deleted": n}
