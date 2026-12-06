@@ -484,3 +484,17 @@ select.sm { min-height: 30px; padding: 3px 8px; font-size: 13px; }
 .chk-stack { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .grp-head .gact { display: flex; gap: 6px; flex-wrap: wrap; }
 @media (max-width: 699px) { .chk-cols { columns: 1; } }
+
+/* ---- aggiornamenti, storico dei container, riepilogo e backup ---- */
+.upd-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px 16px; margin-bottom: 16px; }
+dialog.wide-sheet { max-width: min(94vw, 720px); }
+#dlg-upd .switch { display: flex; margin-bottom: 6px; }
+#dlg-upd .kv dd .rows { gap: 4px; }
+#dlg-upd .row-item .sub { margin-left: 4px; }
+#ud-status { margin: 4px 0 8px; min-height: 22px; }
+pre.upd-log { height: auto; min-height: 120px; max-height: 42vh; max-height: 42dvh; }
+.ctr-legend { margin: 0 0 8px; gap: 6px 14px; }
+.apt-list { max-height: 260px; overflow: auto; margin-top: 8px; gap: 2px; }
+.sum-pre { white-space: pre-wrap; font: 13px/1.5 var(--font); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 10px 12px; margin: 8px 0 0; color: var(--text-2); }
+#sched-form .switch { display: flex; margin: 4px 0 8px; }
+@media (max-width: 699px) { pre.upd-log { max-height: 50vh; } }

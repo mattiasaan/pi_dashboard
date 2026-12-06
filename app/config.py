@@ -70,6 +70,15 @@ TAILSCALE_SOCKET = os.environ.get("TAILSCALE_SOCKET", "")
 # `tailscale serve status --json` al loro interno: un comando di sola lettura.
 TAILSCALE_SIDECARS = os.environ.get("TAILSCALE_SIDECARS", "true").lower() == "true"
 
+# Aggiornamenti: controlla ogni N ore immagini, repository git dei progetti e pacchetti apt (sola lettura).
+# PROJECT_UPDATES=false toglie il pulsante che aggiorna un progetto (git pull, pull delle immagini, build e riavvio).
+UPDATES_SCAN_HOURS = _int("UPDATES_SCAN_HOURS", 6)
+PROJECT_UPDATES = os.environ.get("PROJECT_UPDATES", "true").lower() == "true"
+
+# Backup settimanali del database (compressi). Predefinito: data/backups. Per tenerli su un altro disco
+# monta quel disco nel container e indica qui il percorso.
+BACKUP_DIR = Path(os.environ.get("BACKUP_DIR", "") or DATA_DIR / "backups").resolve()
+
 
 def _write_private(path: Path, text: str) -> None:
     """Crea il file già con permessi 0600 (nessun istante in cui è leggibile da altri)."""

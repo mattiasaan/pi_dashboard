@@ -3,6 +3,7 @@ import os
 import tempfile
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -11,9 +12,10 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, alerts, auth, config, db, docker_api, netguard, ports, system
+from . import __version__, alerts, auth, backup, config, db, docker_api, netguard, ports, report, system, updates
 from .collector import collector
 from .monitor import MAX_CHECKS, MAX_PAUSE, monitor, paused, validate_check, validate_options
+from .scheduler import next_runs, scheduler
 
 log = logging.getLogger("pi-dashboard")
 STATIC = Path(__file__).parent / "static"
@@ -27,7 +29,9 @@ async def lifespan(app: FastAPI):
     db.add_event("info", "system", "Dashboard avviata")
     collector.start()
     monitor.start()
+    scheduler.start()
     yield
+    scheduler.stop()
     monitor.stop()
     collector.stop()
 
@@ -122,6 +126,14 @@ def history(range: str = "1h"):
     if range not in RANGES:
         raise HTTPException(400, "Intervallo non valido")
     return db.history(RANGES[range])
+
+
+@app.get("/api/history/containers", dependencies=api_dep)
+def history_containers(range: str = "1h"):
+    """CPU (% di un core, come docker stats) e memoria di ogni container nel tempo."""
+    if range not in RANGES:
+        raise HTTPException(400, "Intervallo non valido")
+    return db.ctr_history(RANGES[range])
 
 
 @app.get("/api/episodes", dependencies=api_dep)
@@ -315,6 +327,97 @@ def docker_prune(body: PruneIn):
     what = "immagini senza nome" if body.what == "images" else "cache di build"
     db.add_event("info", "container", f"Pulizia Docker ({what}): liberati {r['reclaimed']} byte")
     return r
+
+
+# ------------------------------------------------------------------ aggiornamenti dei progetti e del sistema
+@app.get("/api/updates", dependencies=api_dep)
+def updates_overview():
+    return updates.overview()
+
+
+@app.post("/api/updates/scan", dependencies=api_dep)
+def updates_scan():
+    if not config.DOCKER_ENABLED:
+        raise HTTPException(503, "Docker disabilitato")
+    return {"ok": True, "started": updates.scan_async()}
+
+
+class UpdateIn(BaseModel):
+    git: bool = True
+    images: bool = True
+    build: bool = True
+
+
+@app.post("/api/updates/projects/{name}", dependencies=api_dep)
+def updates_start(name: str, body: UpdateIn):
+    try:
+        job = updates.start_update(name, body.git, body.images, body.build)
+    except docker_api.DockerUnavailable as e:
+        raise HTTPException(503, str(e)) from None
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from None
+    except PermissionError as e:
+        raise HTTPException(403, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from None
+    except RuntimeError as e:
+        log.warning("Aggiornamento di %s non avviato: %s", name, e)
+        raise HTTPException(500, "Docker non ha avviato l'aggiornamento (dettagli nei log)") from None
+    return {"ok": True, "job": job}
+
+
+@app.get("/api/updates/jobs/{name}", dependencies=api_dep)
+def updates_job(name: str):
+    try:
+        return updates.job_log(name)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from None
+
+
+# ------------------------------------------------------------------ riepilogo, ore silenziose e backup
+def _local(ts) -> dict | None:
+    """Un istante nell'ora del Raspberry, in pezzi: la pagina lo scrive così anche se il browser è in un altro fuso."""
+    if not ts:
+        return None
+    t = datetime.fromtimestamp(ts, system.local_tz())
+    return {"wd": t.weekday(), "d": t.day, "m": t.month, "y": t.year, "hm": t.strftime("%H:%M")}
+
+
+@app.get("/api/schedule", dependencies=api_dep)
+def schedule_info():
+    s = alerts.load_settings()
+    now = time.time()
+    nxt = next_runs(s, now)
+    last_b, last_s = backup.last(), db.get_setting(report.LAST_KEY, None)
+    return {"settings": {k: s[k] for k in ("summary", "summary_day", "summary_time", "quiet", "quiet_start", "quiet_end", "backup")},
+            "next": {k: _local(v) for k, v in nxt.items()}, "tz": system.tz_name(),
+            "local_time": datetime.fromtimestamp(now, system.local_tz()).strftime("%H:%M"),
+            "quiet_now": alerts.quiet_now(s, now), "telegram": alerts.telegram_enabled(), "webhook": alerts.webhook_enabled(),
+            "backups": [{**x, "local": _local(x["ts"])} for x in backup.list_backups()],
+            "backup_last": {**last_b, "local": _local(last_b["ts"])} if last_b else None, "backup_dir": str(config.BACKUP_DIR),
+            "summary_last": {**last_s, "local": _local(last_s["ts"])} if last_s else None}
+
+
+@app.post("/api/summary/send", dependencies=api_dep)
+def summary_send():
+    return report.send("manual")
+
+
+@app.post("/api/backups", dependencies=api_dep)
+def backups_run():
+    res = backup.run("manuale")
+    if not res["ok"]:
+        raise HTTPException(500, f"Backup non riuscito: {res['error']}")
+    return res
+
+
+@app.get("/api/backups/{name}", dependencies=api_dep)
+def backups_download(name: str):
+    try:
+        path = backup.path_for(name)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from None
+    return FileResponse(path, media_type="application/gzip", filename=name)
 
 
 # ------------------------------------------------------------------ porte e link (Tailscale Serve/Funnel)

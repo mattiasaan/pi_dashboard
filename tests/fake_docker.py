@@ -36,9 +36,46 @@ import copy
 _INITIAL = copy.deepcopy(STATE["containers"])
 
 
+SCAN_OUTPUT = """##APT
+libssl3/stable-security 3.0.15-1~deb12u1 arm64 [upgradable from: 3.0.14-1~deb12u2]
+raspi-firmware/stable 1:1.20241126-1 all [upgradable from: 1:1.20241008-1]
+##GIT immich
+branch main
+local 1111111111111111111111111111111111111111
+remote 2222222222222222222222222222222222222222
+##GIT pi-dashboard
+branch main
+local 3333333333333333333333333333333333333333
+remote 3333333333333333333333333333333333333333
+known
+##END"""
+UPDATE_OUTPUT = """Cartella: /home/pi/immich
+
+▶ git pull
+Updating 1111111..2222222
+Fast-forward
+ docker-compose.yml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+▶ docker compose pull
+ redis Pulled
+ database Pulled
+
+▶ docker compose up -d --build
+ Container immich_redis  Recreated
+ Container immich_postgres  Started
+
+✔ Aggiornamento completato"""
+
+
 def reset():
     STATE["containers"][:] = copy.deepcopy(_INITIAL)
     STATE["calls"].clear()
+    STATE["jobs"] = []
+    STATE["registry"] = {"redis:7": "bbb", "pihole/pihole:latest": "aaa", "tensorchord/pgvecto-rs:pg14": "aaa",
+                         "nextcloud:29": "aaa"}                   # redis: c'è una versione nuova
+    STATE["local_digest"] = {}
+    STATE["job_output"] = {"scan": (SCAN_OUTPUT, 0, 0), "update": (UPDATE_OUTPUT, 0, 0)}
 
 
 def install(monkeypatch=None):
@@ -113,8 +150,63 @@ def install(monkeypatch=None):
         STATE["calls"].append((name, "exec", " ".join(cmd)))
         raise RuntimeError("exec non disponibile nel Docker simulato")
 
+    # ---- progetti Compose, registro e lavori sull'host (aggiornamenti)
+    def compose_projects():
+        out = {}
+        for c in STATE["containers"]:
+            p = c["project"] or ""
+            wd = f"/home/pi/{p}" if p else ""
+            d = out.setdefault(p, {"name": p, "working_dir": wd, "config_files": [f"{wd}/docker-compose.yml"] if p else [],
+                                   "containers": [], "images": [], "has_self": False})
+            d["containers"].append(c["name"])
+            d["has_self"] = d["has_self"] or c["is_self"]
+            local = c["image"].startswith("pi-dashboard")
+            repo = c["image"].rsplit(":", 1)[0]
+            d["images"].append({"container": c["name"], "service": c["service"], "ref": c["image"], "id": "sha256:" + c["id"],
+                                "digests": [] if local else [f"{repo}@sha256:{STATE['local_digest'].get(c['image'], 'aaa')}"],
+                                "created": None})
+        return out
+
+    def registry_digest(ref):
+        if ref not in STATE["registry"]:
+            raise RuntimeError("manifest unknown")
+        return "sha256:" + STATE["registry"][ref]
+
+    def run_host_job(kind, target, script):
+        import time as _t
+        name = f"pidash-{kind}-{target}-{len(STATE['jobs'])}"
+        out, code, secs = STATE["job_output"].get(kind, ("", 0, 0))
+        STATE["jobs"].append({"name": name, "kind": kind, "target": target, "started": int(_t.time()), "t0": _t.time(),
+                              "secs": secs, "exit_code": code, "log": out, "script": script})
+        STATE["calls"].append(("job", kind, target))
+        return name
+
+    def _job_view(j):
+        import time as _t
+        running = _t.time() - j["t0"] < j["secs"]
+        return {"name": j["name"], "kind": j["kind"], "target": j["target"], "started": j["started"], "running": running,
+                "exit_code": None if running else j["exit_code"], "finished_at": None}
+
+    def host_jobs(kind=None):
+        return [_job_view(j) for j in STATE["jobs"] if not kind or j["kind"] == kind]
+
+    def job_logs(name, tail=600):
+        import time as _t
+        j = next((j for j in STATE["jobs"] if j["name"] == name), None)
+        if not j:
+            raise LookupError("Lavoro non trovato")
+        lines = j["log"].splitlines()
+        if j["secs"]:                                 # in corso: il log cresce con il tempo, come quello vero
+            lines = lines[:max(1, int(len(lines) * min(1, (_t.time() - j["t0"]) / j["secs"])))]
+        return "\n".join(lines[-tail:])
+
+    def remove_job(name):
+        STATE["jobs"][:] = [j for j in STATE["jobs"] if j["name"] != name]
+
     patches = dict(list_containers=list_containers, action=action, logs=logs, reboot_host=reboot_host,
-                   details=details, usage=usage, prune=prune, port_bindings=port_bindings, exec_json=exec_json)
+                   details=details, usage=usage, prune=prune, port_bindings=port_bindings, exec_json=exec_json,
+                   compose_projects=compose_projects, registry_digest=registry_digest, run_host_job=run_host_job,
+                   host_jobs=host_jobs, job_logs=job_logs, remove_job=remove_job)
     for k, v in patches.items():
         if monkeypatch:
             monkeypatch.setattr(docker_api, k, v)

@@ -16,6 +16,7 @@ METRIC_COLS = [
 CHECK_RETENTION_DAYS = 7
 INCIDENT_RETENTION_DAYS = 90
 EPISODE_RETENTION_DAYS = 90
+CTR_RAW_HOURS = 48              # CPU e memoria dei container ogni minuto; poi solo le medie orarie
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
@@ -46,6 +47,11 @@ def _create(conn: sqlite3.Connection) -> None:
             updated INTEGER NOT NULL, threshold REAL, peak REAL, avg REAL, procs TEXT NOT NULL DEFAULT '[]',
             interrupted INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS idx_episodes_start ON episodes(start);
+        CREATE TABLE IF NOT EXISTS ctr_raw (ts INTEGER NOT NULL, name TEXT NOT NULL, cpu REAL, mem REAL, PRIMARY KEY (name, ts));
+        CREATE INDEX IF NOT EXISTS idx_ctr_raw_ts ON ctr_raw(ts);
+        CREATE TABLE IF NOT EXISTS ctr_1h (ts INTEGER NOT NULL, name TEXT NOT NULL, cpu REAL, cpu_max REAL, mem REAL,
+            mem_max REAL, PRIMARY KEY (name, ts));
+        CREATE INDEX IF NOT EXISTS idx_ctr_1h_ts ON ctr_1h(ts);
     """)
     # migrazioni: colonne aggiunte dopo la prima versione
     for table in ("metrics_raw", "metrics_1m"):
@@ -110,6 +116,8 @@ def prune(now: int | None = None) -> None:
         c.execute("DELETE FROM check_results WHERE ts < ?", (now - CHECK_RETENTION_DAYS * 86400,))
         c.execute("DELETE FROM incidents WHERE end IS NOT NULL AND end < ?", (now - INCIDENT_RETENTION_DAYS * 86400,))
         c.execute("DELETE FROM episodes WHERE end IS NOT NULL AND end < ?", (now - EPISODE_RETENTION_DAYS * 86400,))
+        c.execute("DELETE FROM ctr_raw WHERE ts < ?", (now - CTR_RAW_HOURS * 3600,))
+        c.execute("DELETE FROM ctr_1h WHERE ts < ?", (now - config.RETENTION_DAYS * 86400,))
         c.commit()
 
 
@@ -426,3 +434,57 @@ def backup_to(path) -> None:
             _c().backup(dest)
         finally:
             dest.close()
+
+
+# ---------------------------------------------------------------- CPU e memoria per container
+def insert_ctr(ts: int, rows: list[tuple[str, float | None, float | None]]) -> None:
+    if not rows:
+        return
+    with _lock:
+        c = _c()
+        c.executemany("INSERT OR REPLACE INTO ctr_raw (ts, name, cpu, mem) VALUES (?,?,?,?)", [(ts, *r) for r in rows])
+        c.commit()
+
+
+def rollup_ctr_hour(hour: int) -> None:
+    """Medie e massimi dell'ora che inizia a `hour` (si può ripetere: sovrascrive)."""
+    with _lock:
+        c = _c()
+        c.execute("INSERT OR REPLACE INTO ctr_1h (ts, name, cpu, cpu_max, mem, mem_max) "
+                  "SELECT ?, name, AVG(cpu), MAX(cpu), AVG(mem), MAX(mem) FROM ctr_raw WHERE ts >= ? AND ts < ? GROUP BY name",
+                  (hour, hour, hour + 3600))
+        c.commit()
+
+
+def ctr_history(seconds: int, max_points: int = 240, now: int | None = None) -> dict[str, Any]:
+    """Per ogni container la serie di CPU (% di un core) e memoria (byte): ogni minuto fino a 24 ore, poi per ora."""
+    now = now or int(time.time())
+    since = now - seconds
+    table, base = ("ctr_raw", 60) if seconds <= 86400 else ("ctr_1h", 3600)
+    bucket = max(base, int(seconds / max_points) // base * base)
+    with _lock:
+        rows = _c().execute(f"SELECT (ts / {bucket}) * {bucket} AS t, name, AVG(cpu) AS cpu, AVG(mem) AS mem FROM {table} "
+                            f"WHERE ts >= ? GROUP BY t, name ORDER BY t", (since,)).fetchall()
+    ts = sorted({r["t"] for r in rows})
+    idx = {t: i for i, t in enumerate(ts)}
+    series: dict[str, dict] = {}
+    for r in rows:
+        s = series.setdefault(r["name"], {"cpu": [None] * len(ts), "mem": [None] * len(ts)})
+        i = idx[r["t"]]
+        s["cpu"][i] = None if r["cpu"] is None else round(r["cpu"], 2)
+        s["mem"][i] = None if r["mem"] is None else round(r["mem"])
+    return {"bucket": bucket, "t": ts, "series": series}
+
+
+# ---------------------------------------------------------------- numeri per il riepilogo periodico
+def period_stats(since: int, until: int) -> dict:
+    with _lock:
+        c = _c()
+        m = c.execute("SELECT AVG(cpu) AS cpu, MAX(cpu_max) AS cpu_max, AVG(mem) AS mem, MAX(mem) AS mem_max, "
+                      "MAX(temp_max) AS temp_max, MIN(disk) AS disk_min, MAX(disk) AS disk_max, COUNT(*) AS n "
+                      "FROM metrics_1m WHERE ts >= ? AND ts < ?", (since, until)).fetchone()
+        ev = {r["level"]: r["n"] for r in c.execute("SELECT level, COUNT(*) AS n FROM events WHERE ts >= ? AND ts < ? "
+                                                    "GROUP BY level", (since, until))}
+        inc = [dict(r) for r in c.execute("SELECT check_id, start, end, err FROM incidents WHERE start < ? AND "
+                                          "(end IS NULL OR end >= ?)", (until, since))]
+    return {"metrics": dict(m), "events": ev, "incidents": inc}

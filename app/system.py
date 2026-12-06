@@ -43,6 +43,50 @@ def host_path(p: str) -> str:
     return p
 
 
+# ---------------------------------------------------------------- fuso orario del Raspberry
+_tz = None
+
+
+def local_tz():
+    """Il fuso orario dell'host (il container di solito è in UTC): TZ se impostata, altrimenti /etc/localtime del Pi."""
+    global _tz
+    if _tz is not None:
+        return _tz
+    from datetime import timezone
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    tz = None
+    name = tz_name()
+    if name != "UTC":
+        try:
+            tz = ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError):
+            tz = None
+    if tz is None:
+        # /etc/localtime del Pi è un collegamento assoluto a /usr/share/zoneinfo/...: va seguito dentro /host
+        p = host_path("/etc/localtime")
+        if os.path.islink(p):
+            target = os.readlink(p)
+            p = host_path(target) if target.startswith("/") else os.path.join(os.path.dirname(p), target)
+        try:
+            with open(p, "rb") as f:
+                tz = ZoneInfo.from_file(f, key=name)
+        except (OSError, ValueError):
+            tz = None
+    _tz = tz or timezone.utc
+    return _tz
+
+
+def tz_name() -> str:
+    """Nome del fuso (es. Europe/Rome), solo da mostrare."""
+    name = os.environ.get("TZ") or _read(host_path("/etc/timezone"))
+    if not name:
+        try:
+            name = os.readlink(host_path("/etc/localtime")).split("zoneinfo/", 1)[-1]
+        except OSError:
+            name = ""
+    return name or "UTC"
+
+
 # ---------------------------------------------------------------- temperatura / Pi
 def cpu_temp() -> float | None:
     v = _read(f"{SYS}/class/thermal/thermal_zone0/temp")

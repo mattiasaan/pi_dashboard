@@ -133,17 +133,17 @@ const bands = {
   },
 };
 
+const dataset = (s) => ({
+  label: s.label, data: [], borderColor: s.color, borderWidth: 2, pointRadius: 0, pointHoverRadius: 5,
+  pointHitRadius: 14, pointHoverBackgroundColor: s.color, pointHoverBorderColor: '#1a1a19', pointHoverBorderWidth: 2,
+  tension: 0.25, spanGaps: false, fill: !!s.fill, backgroundColor: s.fill ? s.color + '22' : 'transparent',
+});
+
 function makeChart(canvas, o) {
   return new Chart(canvas, {
     type: 'line',
     plugins: [crosshair, bands],
-    data: {
-      datasets: o.series.map((s) => ({
-        label: s.label, data: [], borderColor: s.color, borderWidth: 2, pointRadius: 0, pointHoverRadius: 5,
-        pointHitRadius: 14, pointHoverBackgroundColor: s.color, pointHoverBorderColor: '#1a1a19', pointHoverBorderWidth: 2,
-        tension: 0.25, spanGaps: false, fill: !!s.fill, backgroundColor: s.fill ? s.color + '22' : 'transparent',
-      })),
-    },
+    data: { datasets: o.series.map(dataset) },
     options: {
       animation: false, responsive: true, maintainAspectRatio: false,
       interaction: { mode: 'index', intersect: false },
@@ -453,7 +453,8 @@ function summarize(vals, f) {
 
 async function loadHistory() {
   initHistory();
-  const [d, ep] = await Promise.all([api('/api/history?range=' + histRange), api('/api/episodes?range=' + histRange).catch(() => null)]);
+  const [d, ep, ctr] = await Promise.all([api('/api/history?range=' + histRange), api('/api/episodes?range=' + histRange).catch(() => null),
+    api('/api/history/containers?range=' + histRange).catch(() => null)]);
   histData = d;
   if (ep) { EP.data = ep.episodes; EP.settings = ep.settings; }
   const s = d.series, now = Date.now() / 1000;
@@ -471,6 +472,32 @@ async function loadHistory() {
   const noFan = !(s.fan_rpm || []).some((v) => v != null);
   $('#hp-fan').hidden = noFan && !!S.info && !S.info.pi?.fan;
   renderEpisodes();
+  $('#ctr-hist').hidden = !ctr;
+  if (ctr) renderCtrHistory(ctr);
+}
+
+// ---- CPU e memoria per container: i più attivi dell'intervallo
+const CPAL = [C.s1, C.s2, C.s3, C.s4, C.s7, '#4fb3c8', '#d0609b'];
+const CCH = {};
+function renderCtrHistory(d) {
+  const opts = { series: [], xFmt: (v) => xFmtRange(v), tipTitle: (v) => fmtTime(v, true) };
+  if (!CCH.cpu) {
+    CCH.cpu = makeChart($('#h-ccpu'), { ...opts, yFmt: (v, t) => `${t ? n1.format(v) : n0.format(v)}%` });
+    CCH.mem = makeChart($('#h-cmem'), { ...opts, yFmt: (v) => bytes(v, v < 1024 ** 3 ? 0 : 1) });
+  }
+  const now = Date.now() / 1000, names = Object.keys(d.series);
+  const avg = (a) => { const v = a.filter((x) => x != null); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : 0; };
+  for (const [key, ch, id, fmt] of [['cpu', CCH.cpu, 'ccpu', (v) => `${n0.format(v)}% di un core`], ['mem', CCH.mem, 'cmem', (v) => bytes(v, 0)]]) {
+    const top = names.map((n) => [n, avg(d.series[n][key])]).sort((a, b) => b[1] - a[1]).slice(0, CPAL.length);
+    const series = top.map(([n], i) => ({ label: n, color: CPAL[i] }));
+    ch.data.datasets = series.map((sr) => ({ ...dataset(sr), data: withGaps(d.t, d.series[sr.label][key], d.bucket) }));
+    ch.options.scales.x.min = now - RANGE_S[histRange]; ch.options.scales.x.max = now;
+    ch.update('none');
+    legend($('#lg-' + id), series);
+    $('#sum-' + id).textContent = top.length
+      ? `In media: ${top.slice(0, 3).map(([n, v]) => `${n} ${fmt(v)}`).join(', ')}${names.length > top.length ? ` (i ${top.length} più attivi su ${names.length})` : ''}`
+      : 'Nessun dato in questo intervallo: lo storico dei container si raccoglie ogni minuto da quando la dashboard è aggiornata.';
+  }
 }
 
 // ---- episodi di carico (CPU o memoria alte a lungo) con i processi responsabili
@@ -632,6 +659,7 @@ function ctrCard(c) {
       : `<button class="btn sm primary" data-ca="start" data-n="${n}" ${busy ? 'disabled' : ''}>${busy ? 'Avvio…' : 'Avvia'}</button><button class="btn sm danger" data-ca="remove" data-n="${n}" ${busy ? 'disabled' : ''} title="Elimina il container da Docker (volumi e immagine restano)">Rimuovi</button>`);
   return `<article class="panel ctr ${run ? '' : 'stopped'} ${bad ? 'down-bad' : ''}">
     <div class="ctr-top"><div><div class="ctr-name">${n}</div><div class="ctr-img">${esc(c.image)}</div></div>${ctrStatus(c)}</div>
+    ${UPD.images.get(c.name)?.update ? '<div><span class="tag warn" title="Nel registro c\'è una versione più nuova di questa immagine">Immagine nuova disponibile</span></div>' : ''}
     <div class="ctr-meta">${meta.map((m) => `<span>${m}</span>`).join('')}</div>${res}
     <div class="ctr-act">${acts}<button class="btn sm" data-ca="logs" data-n="${n}">Log</button><button class="btn sm" data-ca="details" data-n="${n}">Dettagli</button></div>
     ${c.is_self ? '' : `<label class="ctr-auto switch"><span>Riavvia da solo se si ferma</span><input type="checkbox" data-ar="${n}" ${c.autorestart ? 'checked' : ''}><span class="track"></span></label>`}
@@ -653,14 +681,15 @@ function renderContainers() {
     $('#c-list').innerHTML = `<div class="panel empty">${all.length ? 'Nessun container corrisponde ai filtri.' : 'Nessun container trovato su questo Docker.'}</div>`;
     return;
   }
+  $('#upd-bar').innerHTML = updBar();
   const groups = new Map();
   for (const c of list) { const k = c.project || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); }
   const keys = [...groups.keys()].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
   const showHeads = keys.length > 1 || keys[0] !== '';
   $('#c-list').innerHTML = keys.map((k) => {
     const items = groups.get(k), gs = items.filter((c) => isStopped(c) && !c.is_self).length, gr = items.filter((c) => !isStopped(c) && !c.is_self).length;
-    const head = showHeads ? `<div class="group-head"><h2>${k ? esc(k) : 'Altri container'}</h2><span class="sub">${items.length} container${k ? ', progetto Compose' : ''}</span>
-      <div class="gact">${k && gs ? `<button class="btn sm" data-ga="start" data-g="${esc(k)}">Avvia i fermi (${gs})</button><button class="btn sm danger" data-ga="remove" data-g="${esc(k)}">Rimuovi i fermi</button>` : ''}
+    const head = showHeads ? `<div class="group-head"><h2>${k ? esc(k) : 'Altri container'}</h2><span class="sub">${items.length} container${k ? ', progetto Compose' : ''}</span>${k ? updTag(k) : ''}
+      <div class="gact">${k ? updButton(k) : ''}${k && gs ? `<button class="btn sm" data-ga="start" data-g="${esc(k)}">Avvia i fermi (${gs})</button><button class="btn sm danger" data-ga="remove" data-g="${esc(k)}">Rimuovi i fermi</button>` : ''}
       ${k && gr ? `<button class="btn sm" data-ga="restart" data-g="${esc(k)}">Riavvia tutti</button><button class="btn sm danger" data-ga="stop" data-g="${esc(k)}">Ferma tutti</button>` : ''}</div></div>` : '';
     return `<section class="ctr-group">${head}<div class="ctr-grid">${items.map(ctrCard).join('')}</div></section>`;
   }).join('');
@@ -770,6 +799,148 @@ function setLogLive() {
 function openLogs(name) {
   logName = name; $('#lg-title').textContent = `Log di ${name}`; $('#lg-pre').textContent = 'Caricamento…';
   $('#lg-live').checked = false; setLogLive(); $('#dlg-logs').showModal(); loadLogs().then(() => { const p = $('#lg-pre'); p.scrollTop = p.scrollHeight; });
+}
+
+// ------------------------------------------------------------------ aggiornamenti dei progetti (pagina Container) e del sistema
+const UPD = { data: null, images: new Map(), project: null, job: null, timer: null, follow: true };
+
+async function loadUpdates() {
+  try {
+    UPD.data = await api('/api/updates');
+    UPD.images = new Map(Object.values(UPD.data.projects).flatMap((p) => p.images.map((i) => [i.container, i])));
+  } catch { UPD.data = null; UPD.images = new Map(); }
+  if (S.tab === 'container' && CT.loaded) renderContainers();
+  if (S.tab === 'sistema') renderApt();
+}
+
+const updRunning = (name) => (UPD.data?.running || []).find((j) => j.target === name);
+function updWhy(p) {
+  const st = p.status || {}, out = [];
+  if (st.git?.behind) out.push('codice nuovo nel repository');
+  if (st.images_update) out.push(st.images_update === 1 ? 'un\'immagine nuova' : `${st.images_update} immagini nuove`);
+  return out.join(' e ');
+}
+function updTag(name) {
+  const p = UPD.data?.projects?.[name];
+  if (!p) return '';
+  if (updRunning(name)) return ` <span class="tag warn">Aggiornamento in corso…</span>`;
+  if (p.status?.available) return ` <span class="tag warn" title="${esc(updWhy(p))}">Aggiornamento disponibile</span>`;
+  if (p.last && p.last.ok === false) return ' <span class="tag warn">Ultimo aggiornamento non riuscito</span>';
+  return '';
+}
+function updButton(name) {
+  const p = UPD.data?.projects?.[name];
+  if (!p || (!p.updatable && !p.last)) return '';
+  return `<button class="btn sm${p.status?.available ? ' primary' : ''}" data-upd="${esc(name)}" type="button">${updRunning(name) ? 'Vedi l\'aggiornamento' : 'Aggiorna…'}</button>`;
+}
+function updBar() {
+  const d = UPD.data;
+  if (!d || d.error) return '';
+  const run = d.running.length, n = d.count, sc = d.scan;
+  const st = run ? status('warn', `Aggiornamento in corso: ${d.running.map((j) => j.target).join(', ')}`)
+    : n ? status('warn', `${n} ${n === 1 ? 'progetto ha' : 'progetti hanno'} aggiornamenti: ${Object.values(d.projects).filter((p) => p.status?.available).map((p) => p.name).join(', ')}`)
+      : sc.ts ? status('good', 'Progetti aggiornati') : status('off', 'Aggiornamenti non ancora controllati');
+  const when = sc.running ? 'Controllo in corso…' : sc.ts ? `Ultimo controllo ${ago(sc.ts)}` : '';
+  return `<div class="panel upd-bar">${st}<span class="muted small">${when}${sc.error ? ` · ${esc(sc.error)}` : ''}</span>
+    <span class="grow"></span><button class="btn sm" type="button" data-upd-scan ${sc.running ? 'disabled' : ''}>Controlla ora</button></div>`;
+}
+
+async function updScan(btn) {
+  if (btn) btn.disabled = true;
+  try { await api('/api/updates/scan', { method: 'POST' }); toast('Controllo degli aggiornamenti avviato: ci vuole circa un minuto'); }
+  catch (e) { toast(e.message, true); }
+  await loadUpdates();
+  setTimeout(loadUpdates, 30000); setTimeout(loadUpdates, 75000);
+}
+
+function imgLine(i) {
+  const st = i.update ? status('warn', 'Versione nuova disponibile') : i.local_build ? '<span class="muted">Costruita sul Raspberry: si aggiorna con il codice</span>'
+    : i.pinned ? '<span class="muted">Fissata a una versione precisa</span>' : i.error ? `<span class="muted" title="${esc(i.error)}">Non verificabile</span>`
+      : i.update === false ? status('good', 'Aggiornata') : '<span class="muted">Da controllare</span>';
+  return `<div class="row-item"><span class="nm" title="${esc(i.ref)}">${esc(i.service || i.container)} <span class="sub">${esc(i.ref)}</span></span><span>${st}</span></div>`;
+}
+
+function updOpen(name) {
+  const p = UPD.data?.projects?.[name];
+  if (!p) return;
+  UPD.project = name; UPD.follow = true;
+  const g = p.status?.git;
+  $('#ud-title').textContent = `Aggiorna «${name}»`;
+  const code = !p.git ? 'Non è un repository git: si aggiornano solo le immagini'
+    : !g ? 'Da controllare' : g.error ? `Non verificabile: ${g.error}` : g.behind ? `Ramo ${g.branch}: ci sono commit nuovi` : `Ramo ${g.branch}: aggiornato`;
+  $('#ud-info').innerHTML = `<dt>Cartella</dt><dd>${esc(p.working_dir || '-')}</dd>
+    <dt>File</dt><dd>${p.config_files.map((f) => esc(f.split('/').pop())).join(', ') || '-'}</dd>
+    <dt>Codice</dt><dd>${g?.behind ? status('warn', code) : esc(code)}</dd>
+    <dt>Immagini</dt><dd><div class="rows">${p.images.map(imgLine).join('') || '<span class="muted">Da controllare</span>'}</div></dd>
+    ${p.last ? `<dt>Ultimo aggiornamento</dt><dd>${fmtTime(p.last.ended || p.last.started)}, ${p.last.ok ? status('good', 'riuscito') : status('crit', 'non riuscito')}</dd>` : ''}`;
+  $('#ud-git').checked = p.git && (g?.behind ?? true); $('#ud-git').disabled = !p.git;
+  $('#ud-images').checked = true; $('#ud-build').checked = true;
+  $('#ud-note').textContent = !p.updatable ? (p.why || 'Questo progetto non si può aggiornare dalla dashboard.')
+    : `Sul Raspberry, nella cartella del progetto: git pull (come ${p.owner}), docker compose pull, docker compose up -d --build. `
+      + (p.has_self ? 'Comprende questa dashboard: durante l\'aggiornamento si riavvia e la pagina resta irraggiungibile per qualche istante.' : '');
+  $('#ud-opts').hidden = !p.updatable; $('#ud-go').hidden = !p.updatable;
+  const run = updRunning(name);
+  UPD.job = run ? run.name : null;
+  $('#ud-log').hidden = !run; $('#ud-log').textContent = ''; $('#ud-status').innerHTML = '';
+  $('#ud-last').hidden = !p.last || !!run;
+  $('#ud-go').disabled = !!run;
+  $('#dlg-upd').showModal();
+  if (run) updFollow();
+}
+
+function updFollow() {
+  clearInterval(UPD.timer);
+  $('#ud-log').hidden = false; $('#ud-go').disabled = true; $('#ud-last').hidden = true;
+  UPD.timer = setInterval(updPoll, 1500); updPoll();
+}
+
+async function updPoll() {
+  if (!UPD.job) return;
+  const pre = $('#ud-log');
+  try {
+    const d = await api(`/api/updates/jobs/${encodeURIComponent(UPD.job)}`);
+    const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+    pre.textContent = d.log || '…';
+    if (atEnd || UPD.follow) { pre.scrollTop = pre.scrollHeight; UPD.follow = false; }
+    if (d.running) { $('#ud-status').innerHTML = status('warn', 'Aggiornamento in corso…'); return; }
+    clearInterval(UPD.timer); UPD.timer = null;
+    $('#ud-status').innerHTML = d.ok ? status('good', 'Aggiornamento completato') : status('crit', 'Aggiornamento non riuscito: guarda il log qui sotto');
+    $('#ud-go').disabled = false;
+    loadUpdates(); loadContainers();
+  } catch (e) {
+    $('#ud-status').innerHTML = status('warn', 'La dashboard non risponde (forse si sta riavviando per l\'aggiornamento): riprovo…');
+  }
+}
+
+async function updStart() {
+  const name = UPD.project, body = { git: $('#ud-git').checked, images: $('#ud-images').checked, build: $('#ud-build').checked };
+  $('#ud-go').disabled = true;
+  try {
+    const r = await api(`/api/updates/projects/${encodeURIComponent(name)}`, { method: 'POST', body });
+    UPD.job = r.job; UPD.follow = true; updFollow(); loadUpdates();
+  } catch (e) { toast(e.message, true); $('#ud-go').disabled = false; }
+}
+
+async function updShowLast() {
+  const p = UPD.data?.projects?.[UPD.project];
+  if (!p?.last) return;
+  UPD.job = p.last.name; UPD.follow = true; $('#ud-log').hidden = false; $('#ud-last').hidden = true; updPoll();
+}
+
+function renderApt() {
+  const a = UPD.data?.apt, el = $('#apt-body');
+  if (!el) return;
+  const sc = UPD.data?.scan || {};
+  $('#apt-sub').textContent = sc.running ? 'Controllo in corso…' : sc.ts ? `Controllato ${ago(sc.ts)}` : '';
+  if (!UPD.data) { el.innerHTML = '<p class="muted" style="margin:0">Serve Docker per controllare il Raspberry.</p>'; return; }
+  if (!a) { el.innerHTML = `<p class="muted" style="margin:0">Non ancora controllato.</p><div class="actions-row"><button class="btn sm" type="button" data-upd-scan>Controlla ora</button></div>`; return; }
+  const cmd = 'sudo apt update && sudo apt full-upgrade';
+  const lists = a.lists_ts ? `Elenco dei pacchetti scaricato da apt ${ago(a.lists_ts)}.` : '';
+  el.innerHTML = (a.count ? `<p style="margin:0 0 8px">${status('warn', `${a.count} ${a.count === 1 ? 'pacchetto da aggiornare' : 'pacchetti da aggiornare'}`)}</p>
+      <details class="adv"><summary>Mostra l'elenco</summary><div class="rows apt-list">${a.packages.map((x) => `<div class="row-item"><span class="nm">${esc(x.name)}</span><span class="sub">${esc(x.from)} → ${esc(x.to)}</span></div>`).join('')}</div></details>`
+    : `<p style="margin:0 0 8px">${status('good', 'Il sistema è aggiornato')}</p>`)
+    + `<p class="muted small" style="margin:10px 0 0">${lists} La dashboard non li installa: alcuni (kernel, firmware) chiedono un riavvio. Per installarli dal terminale: <code>${cmd}</code> ${copyBtn(cmd)}</p>
+      <div class="actions-row"><button class="btn sm" type="button" data-upd-scan ${sc.running ? 'disabled' : ''}>Controlla ora</button></div>`;
 }
 
 // ------------------------------------------------------------------ monitor di raggiungibilità
@@ -1591,13 +1762,89 @@ async function power(action) {
   catch (e) { toast(e.message, true); }
 }
 
+// ---- riepilogo su Telegram, ore silenziose e backup settimanale
+const DAYS = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
+const SCH = { data: null };
+const MONTHS = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+// orari già nell'ora del Raspberry (calcolati dal server): uguali anche se il browser è in un altro fuso
+const fmtWhen = (x) => (x ? `${DAYS[x.wd].toLowerCase()} ${x.d} ${MONTHS[x.m - 1]} alle ${x.hm}` : '-');
+const fmtPi = (x) => (x ? `${x.d} ${MONTHS[x.m - 1]} ${x.y}, ${x.hm}` : '-');
+
+async function loadSchedule() {
+  try { SCH.data = await api('/api/schedule'); renderSchedule(); } catch (e) { $('#bk-list').innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+}
+
+function syncSched() {
+  const q = $('#sc-quiet');
+  if (q) $$('#sched-form [data-quiet] input').forEach((i) => { i.disabled = !q.checked; });
+}
+
+function renderSchedule() {
+  const d = SCH.data, s = d.settings;
+  $('#sched-sub').textContent = `Ora del Raspberry ${d.local_time}, ${d.tz}`;
+  if (!$('#sched-form').contains(document.activeElement)) {
+    const opt = (v, l, cur) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${l}</option>`;
+    $('#sched-fields').innerHTML = `<div class="form-grid">
+        <div class="field"><label for="sc-summary">Riepilogo su Telegram</label><select id="sc-summary" name="summary">${opt('off', 'Spento', s.summary)}${opt('daily', 'Ogni giorno', s.summary)}${opt('weekly', 'Ogni settimana', s.summary)}</select></div>
+        <div class="field"><label for="sc-time">Alle</label><input type="time" id="sc-time" name="summary_time" value="${esc(s.summary_time)}" required></div>
+        <div class="field"><label for="sc-day">Giorno del riepilogo settimanale e del backup</label><select id="sc-day" name="summary_day">${DAYS.map((n, i) => opt(i, n, s.summary_day)).join('')}</select></div>
+      </div>
+      <label class="switch"><input type="checkbox" name="backup" ${s.backup ? 'checked' : ''}><span class="track"></span><span>Backup settimanale del database, 5 minuti prima del riepilogo (si tengono per un anno)</span></label>
+      <label class="switch"><input type="checkbox" name="quiet" id="sc-quiet" ${s.quiet ? 'checked' : ''}><span class="track"></span><span>Ore silenziose: passano solo gli avvisi critici, gli altri arrivano tutti insieme alla fine</span></label>
+      <div class="form-grid" data-quiet>
+        <div class="field"><label for="sc-qs">Dalle</label><input type="time" id="sc-qs" name="quiet_start" value="${esc(s.quiet_start)}"></div>
+        <div class="field"><label for="sc-qe">Alle</label><input type="time" id="sc-qe" name="quiet_end" value="${esc(s.quiet_end)}"></div>
+      </div>`;
+    syncSched();
+  }
+  const info = [];
+  info.push(s.summary === 'off' ? 'Riepilogo spento.' : `Prossimo riepilogo: ${fmtWhen(d.next.summary)}.${d.telegram || d.webhook ? '' : ' Telegram non è configurato: il riepilogo resta qui sotto e negli Eventi.'}`);
+  info.push(s.backup ? `Prossimo backup: ${fmtWhen(d.next.backup)}.` : 'Backup automatico spento.');
+  if (d.quiet_now) info.push('Ore silenziose in corso.');
+  const bl = d.backup_last;
+  const last = !bl ? '<span class="muted">Nessun backup ancora.</span>'
+    : bl.ok ? status('good', `Ultimo backup ${fmtPi(bl.local)}, ${bytes(bl.size)}`) : status('crit', `Ultimo backup non riuscito (${fmtPi(bl.local)}): ${bl.error || 'errore'}`);
+  const row = (b) => `<div class="row-item"><span class="nm">${fmtPi(b.local)} <span class="sub">${bytes(b.size)}</span></span><a class="btn sm" href="/api/backups/${encodeURIComponent(b.name)}" download>Scarica</a></div>`;
+  const bk = d.backups;
+  const sl = d.summary_last;
+  $('#bk-list').innerHTML = `<p class="muted small" style="margin:0 0 10px">${info.map(esc).join(' ')}</p>
+    <p style="margin:0 0 8px">${last}</p>
+    ${bk.length ? `<div class="rows">${bk.slice(0, 3).map(row).join('')}</div>
+      ${bk.length > 3 ? `<details class="adv"><summary>Tutti i backup (${bk.length})</summary><div class="rows">${bk.slice(3).map(row).join('')}</div></details>` : ''}` : ''}
+    <p class="muted small" style="margin:10px 0 0">Cartella: <code>${esc(d.backup_dir)}</code> (sul Raspberry <code>./data/backups</code>, se non l'hai cambiata). Per ripristinarne uno: ferma la dashboard, scompattalo con <code>gunzip</code> e mettilo al posto di <code>data/metrics.db</code>.</p>
+    ${sl ? `<details class="adv"><summary>Ultimo riepilogo (${fmtPi(sl.local)}${sl.sent.length ? `, inviato su ${esc(sl.sent.join(' e '))}` : ', non inviato'})</summary><pre class="sum-pre">${esc(sl.text)}</pre></details>` : ''}`;
+}
+
+async function saveSchedule(e) {
+  e.preventDefault();
+  const body = {};
+  $$('#sched-form [name]').forEach((i) => { body[i.name] = i.type === 'checkbox' ? i.checked : i.name === 'summary_day' ? Number(i.value) : i.value; });
+  try { await api('/api/settings', { method: 'PUT', body }); toast('Impostazioni salvate'); document.activeElement?.blur(); await loadSchedule(); }
+  catch (err) { toast(err.message, true); }
+}
+
+async function sendSummary() {
+  const b = $('#sum-send'); b.disabled = true;
+  try {
+    const r = await api('/api/summary/send', { method: 'POST' });
+    toast(r.sent.length ? `Riepilogo inviato su ${r.sent.join(' e ')}` : 'Riepilogo pronto: Telegram non è configurato, lo trovi qui sotto');
+  } catch (e) { toast(e.message, true); }
+  b.disabled = false; loadSchedule();
+}
+
+async function backupNow() {
+  const b = $('#bk-now'); b.disabled = true; b.textContent = 'Backup in corso…';
+  try { const r = await api('/api/backups', { method: 'POST' }); toast(`Backup fatto: ${bytes(r.size)}, ${r.kept} conservati`); } catch (e) { toast(e.message, true); }
+  b.disabled = false; b.textContent = 'Fai un backup ora'; loadSchedule();
+}
+
 // ------------------------------------------------------------------ eventi
 let evLevel = '';
 async function loadEvents() {
   const kind = $('#ev-kind').value;
   const d = await api(`/api/events?limit=300${evLevel ? '&level=' + evLevel : ''}${kind ? '&kind=' + kind : ''}`);
   const L = { crit: ['crit', 'Critico'], warn: ['warn', 'Avviso'], info: ['off', 'Info'] };
-  const K = { alert: 'Soglie', container: 'Container', process: 'Processi', power: 'Alimentazione', auth: 'Accessi', system: 'Sistema', monitor: 'Monitor', load: 'Carico' };
+  const K = { alert: 'Soglie', container: 'Container', process: 'Processi', power: 'Alimentazione', auth: 'Accessi', system: 'Sistema', monitor: 'Monitor', load: 'Carico', update: 'Aggiornamenti', summary: 'Riepilogo' };
   $('#ev-body').innerHTML = d.events.length ? d.events.map((e) => `<tr><td>${fmtTime(e.ts, true)}</td><td>${status(...(L[e.level] || ['off', e.level]))}</td><td class="hide-sm">${esc(K[e.kind] || e.kind)}</td><td class="wrap">${esc(e.message)}</td></tr>`).join('')
     : `<tr><td colspan="4" class="empty">${evLevel || kind ? 'Nessun evento con questo filtro.' : 'Nessun evento registrato.'}</td></tr>`;
 }
@@ -1727,6 +1974,17 @@ function bind() {
   $$('#ev-filter button').forEach((b) => (b.onclick = () => { evLevel = b.dataset.l; $$('#ev-filter button').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); loadEvents(); }));
   $('#ev-kind').onchange = loadEvents;
   $('#ev-clear').onclick = clearEvents;
+
+  // aggiornamenti dei progetti e di sistema
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-upd-scan]'); if (b) updScan(b); });
+  $('#c-list').addEventListener('click', (e) => { const b = e.target.closest('[data-upd]'); if (b) updOpen(b.dataset.upd); });
+  $('#ud-go').onclick = updStart; $('#ud-last').onclick = updShowLast;
+  $('#ud-close').onclick = () => $('#dlg-upd').close();
+  $('#dlg-upd').addEventListener('close', () => { clearInterval(UPD.timer); UPD.timer = null; UPD.job = null; });
+  // riepilogo, ore silenziose e backup
+  $('#sched-form').onsubmit = saveSchedule;
+  $('#sched-form').onchange = syncSched;
+  $('#sum-send').onclick = sendSummary; $('#bk-now').onclick = backupNow;
   $('#k-full').onclick = toggleFullscreen;
   document.addEventListener('visibilitychange', () => { if (S.tab === 'schermo' && !document.hidden) requestWake(); });
   window.addEventListener('hashchange', route);
@@ -1736,11 +1994,11 @@ async function boot() {
   bind(); initLiveCharts();
   enter.storico = () => loadHistory().catch((e) => toast(e.message, true));
   enter.processi = () => loadProcesses().catch((e) => toast(e.message, true));
-  enter.container = () => loadContainers();
+  enter.container = () => { loadContainers(); loadUpdates(); };
   enter.monitor = () => loadChecks();
   // i dati arrivano dal ciclo periodico (parte subito entrando nella sezione)
   enter.porte = () => { if (PT.data) renderPorts(); if (!CHK.loaded) loadChecks().then(renderPorts); };
-  enter.sistema = () => loadSystem().catch((e) => toast(e.message, true));
+  enter.sistema = () => { loadSystem().catch((e) => toast(e.message, true)); loadSchedule(); loadUpdates(); };
   enter.eventi = () => loadEvents().catch((e) => toast(e.message, true));
   enter.panoramica = () => { updateLiveCharts(); loadTop().catch(() => {}); };
   enter.schermo = () => { loadTop().catch(() => {}); };
@@ -1751,6 +2009,8 @@ async function boot() {
   every(10000, 'monitor', loadChecks);
   every(15000, 'porte', loadPorts);
   every(15000, 'sistema', loadSystem);
+  every(30000, 'sistema', loadSchedule);
+  every(30000, ['container', 'sistema'], loadUpdates);
   every(10000, 'eventi', loadEvents);
   every(5000, ['panoramica', 'schermo'], loadTop);
   every(15000, ['panoramica', 'schermo'], () => loadContainers(false));

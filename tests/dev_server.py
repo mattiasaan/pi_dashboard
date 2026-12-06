@@ -107,6 +107,48 @@ fake_docker.STATE["containers"].append(       # un vecchio container fermo che v
      "exit_code": 0, "started_at": "x", "restart_policy": "no", "ports": ["8080→80/tcp"], "cpu": None, "mem_used": None,
      "mem_limit": None, "is_self": False, "project": None, "service": None, "finished_at": "2026-11-02T09:00:00Z", "oom_killed": False})
 
+# ---- aggiornamenti: due progetti Compose con repository git su un finto filesystem del Raspberry
+import gzip  # noqa: E402
+import tempfile  # noqa: E402
+
+from app import backup, updates  # noqa: E402
+
+_host = Path(tempfile.mkdtemp(prefix="pidash-host-"))
+for _p in ("immich", "pi-dashboard"):
+    _d = _host / "home" / "pi" / _p
+    (_d / ".git").mkdir(parents=True)
+    (_d / "docker-compose.yml").write_text("services: {}\n")
+config.HOST_ROOT = str(_host)
+fake_docker.STATE["job_output"]["update"] = (fake_docker.UPDATE_OUTPUT, 0, 8)     # dura 8 secondi, con il log che cresce
+updates.scan()
+db.set_setting(updates.HISTORY_KEY, [{"name": "pidash-update-pi-dashboard-1", "project": "pi-dashboard", "started": now - 90000,
+                                      "ended": now - 89880, "ok": True, "exit_code": 0, "log": "✔ Aggiornamento completato"}])
+
+# ---- storico di CPU e memoria dei container
+CTRS = {"immich_server": (35, 900e6), "immich_postgres": (3, 220e6), "home-assistant": (6, 410e6), "pihole": (1.4, 96e6),
+        "pi-dashboard": (0.8, 61e6)}
+for t in range(now - 86400, now, 60):
+    day = 1 + 0.6 * math.sin((t % 86400) / 86400 * 2 * math.pi - 1.5)
+    rows = []
+    for n, (cpu, mem) in CTRS.items():
+        c = cpu * day * (0.7 + random.random() * 0.6)
+        if n == "immich_server" and EP_CPU[1] <= now - t < EP_CPU[0]:
+            c = 280 + random.random() * 40                  # ffmpeg: quasi tre core
+        rows.append((n, c, mem * (0.95 + random.random() * 0.1)))
+    db.insert_ctr(t, rows)
+for h in range((now - 30 * 86400) // 3600 * 3600, now, 3600):
+    if h < now - 86400:
+        db.insert_ctr(h, [(n, cpu * (0.6 + random.random()), mem) for n, (cpu, mem) in CTRS.items()])
+    db.rollup_ctr_hour(h)
+
+# ---- backup: due vecchi e uno vero appena fatto
+config.BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+for _w in (2, 1):
+    _f = config.BACKUP_DIR / time.strftime("raspberry-%Y%m%d-0855.db.gz", time.localtime(now - _w * 7 * 86400))
+    _f.write_bytes(gzip.compress(b"x" * 1000))
+    os.utime(_f, (now - _w * 7 * 86400, now - _w * 7 * 86400))
+backup.run("di prova")
+
 # ---- porte, servizi e Tailscale di esempio per la sezione Porte
 from app import ports  # noqa: E402
 

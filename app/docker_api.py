@@ -128,6 +128,7 @@ def list_containers(with_stats: bool = True) -> list[dict]:
         containers = cl.containers.list(all=True)
     except DockerException as e:
         raise DockerUnavailable(str(e)) from e
+    containers = [c for c in containers if not (c.labels or {}).get(JOB_LABEL)]   # i lavori della dashboard non sono progetti
     running = [c for c in containers if c.status == "running"]
     alive = {c.id for c in containers}          # niente memoria per i container ormai eliminati
     for cache in (_stats_cache, _prev_cpu):
@@ -200,6 +201,98 @@ def logs(name: str, tail: int = 200) -> str:
     c = _get(name)
     raw = c.logs(tail=max(1, min(tail, 2000)), timestamps=True, stdout=True, stderr=True)
     return _ANSI.sub("", raw.decode("utf-8", errors="replace"))
+
+
+JOB_LABEL = "pi-dashboard.job"      # container temporanei che eseguono un lavoro sull'host (aggiornamenti, controlli)
+
+
+def compose_projects() -> dict[str, dict]:
+    """Progetti Compose letti dai label dei container: cartella, file compose, container e immagini."""
+    cl = client()
+    try:
+        containers = cl.containers.list(all=True)
+    except DockerException as e:
+        raise DockerUnavailable(str(e)) from e
+    images: dict[str, dict] = {}
+    out: dict[str, dict] = {}
+    for c in containers:
+        lb = c.labels or {}
+        if lb.get(JOB_LABEL):
+            continue
+        p = lb.get("com.docker.compose.project") or ""
+        d = out.setdefault(p, {"name": p, "working_dir": lb.get("com.docker.compose.project.working_dir") or "",
+                               "config_files": [f for f in (lb.get("com.docker.compose.project.config_files") or "").split(",") if f],
+                               "containers": [], "images": [], "has_self": False})
+        d["containers"].append(c.name)
+        d["has_self"] = d["has_self"] or _is_self(c)
+        img_id = c.attrs.get("Image") or ""
+        if img_id not in images:
+            try:
+                a = cl.images.get(img_id).attrs
+                images[img_id] = {"digests": a.get("RepoDigests") or [], "created": a.get("Created")}
+            except DockerException:
+                images[img_id] = {"digests": [], "created": None}
+        d["images"].append({"container": c.name, "service": lb.get("com.docker.compose.service"),
+                            "ref": (c.attrs.get("Config") or {}).get("Image") or "", "id": img_id, **images[img_id]})
+    return out
+
+
+def registry_digest(ref: str) -> str:
+    """Digest dell'immagine pubblicata nel registro per quel riferimento (solo lettura, niente download)."""
+    try:
+        return client().images.get_registry_data(ref).id
+    except DockerException as e:
+        raise RuntimeError(getattr(e, "explanation", None) or str(e)) from e
+
+
+def run_host_job(kind: str, target: str, script: str) -> str:
+    """Esegue uno script sull'host con un container temporaneo che entra nei namespace di PID 1 (come via SSH).
+    Il container resta finché la dashboard non ne ha letto log ed esito: sopravvive anche al riavvio della dashboard."""
+    now = int(time.time())
+    name = f"pidash-{kind}-{re.sub(r'[^a-z0-9_.-]+', '-', target.lower()).strip('-') or 'host'}-{now}"[:63]
+    try:
+        client().containers.run(
+            config.SELF_IMAGE, ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--", "sh", "-c", script],
+            privileged=True, pid_mode="host", detach=True, entrypoint="", name=name,
+            labels={JOB_LABEL: kind, "pi-dashboard.target": target, "pi-dashboard.started": str(now)})
+    except DockerException as e:
+        raise RuntimeError(getattr(e, "explanation", None) or str(e)) from e
+    return name
+
+
+def host_jobs(kind: str | None = None) -> list[dict]:
+    try:
+        lst = client().containers.list(all=True, filters={"label": JOB_LABEL})
+    except DockerException as e:
+        raise DockerUnavailable(str(e)) from e
+    out = []
+    for c in lst:
+        lb, st = c.labels or {}, c.attrs.get("State") or {}
+        if kind and lb.get(JOB_LABEL) != kind:
+            continue
+        out.append({"name": c.name, "kind": lb.get(JOB_LABEL), "target": lb.get("pi-dashboard.target", ""),
+                    "started": int(lb.get("pi-dashboard.started") or 0), "running": c.status in ("running", "created"),
+                    "exit_code": st.get("ExitCode"), "finished_at": st.get("FinishedAt")})
+    return out
+
+
+def _job(name: str):
+    c = _get(name)
+    if not (c.labels or {}).get(JOB_LABEL):
+        raise LookupError("Lavoro non trovato")
+    return c
+
+
+def job_logs(name: str, tail: int = 600) -> str:
+    raw = _job(name).logs(tail=tail, stdout=True, stderr=True)
+    return _ANSI.sub("", raw.decode("utf-8", errors="replace"))
+
+
+def remove_job(name: str) -> None:
+    try:
+        _job(name).remove(force=True)
+    except (LookupError, DockerException):
+        pass
 
 
 def reboot_host(action_name: str) -> None:

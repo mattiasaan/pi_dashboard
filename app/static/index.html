@@ -111,6 +111,16 @@
         <div id="ep-list"><p class="muted" style="margin:0">Caricamento…</p></div>
       </div>
       <div class="grid g2 mt" id="hist-grid"></div>
+      <div class="grid g2 mt" id="ctr-hist">
+        <div class="panel"><div class="panel-head"><h2>CPU per container</h2><span class="sub">100% = un core</span></div>
+          <div class="muted" id="sum-ccpu" style="font-size:12.5px;margin:-6px 0 8px;min-height:19px"></div>
+          <div class="legend ctr-legend" id="lg-ccpu"></div>
+          <div class="chart-box tall"><canvas id="h-ccpu" role="img" aria-label="CPU per container"></canvas></div></div>
+        <div class="panel"><div class="panel-head"><h2>Memoria per container</h2></div>
+          <div class="muted" id="sum-cmem" style="font-size:12.5px;margin:-6px 0 8px;min-height:19px"></div>
+          <div class="legend ctr-legend" id="lg-cmem"></div>
+          <div class="chart-box tall"><canvas id="h-cmem" role="img" aria-label="Memoria per container"></canvas></div></div>
+      </div>
     </section>
 
     <!-- PROCESSI -->
@@ -155,6 +165,7 @@
         <span class="grow"></span>
         <button class="btn primary" id="c-startall" type="button" hidden>Avvia tutti i fermi</button>
       </div>
+      <div id="upd-bar"></div>
       <div id="c-list"></div>
     </section>
 
@@ -220,6 +231,18 @@
             </div>
           </form>
         </div>
+        <div class="panel"><div class="panel-head"><h2>Riepilogo, ore silenziose e backup</h2><span class="sub" id="sched-sub"></span></div>
+          <form id="sched-form"><div id="sched-fields"></div>
+            <div class="actions-row">
+              <button class="btn primary" type="submit">Salva</button>
+              <button class="btn" type="button" id="sum-send">Invia il riepilogo ora</button>
+              <button class="btn" type="button" id="bk-now">Fai un backup ora</button>
+            </div>
+          </form>
+          <div id="bk-list" class="mt"></div>
+        </div>
+        <div class="panel"><div class="panel-head"><h2>Aggiornamenti di sistema</h2><span class="sub" id="apt-sub"></span></div>
+          <div id="apt-body"><p class="muted" style="margin:0">Caricamento…</p></div></div>
         <div class="panel"><div class="panel-head"><h2>Database</h2></div>
           <dl class="kv" id="sys-db"></dl>
           <div class="actions-row"><a class="btn" href="/api/db/download" download>Scarica una copia del database</a></div>
@@ -249,7 +272,7 @@
         <select id="ev-kind" aria-label="Filtra per origine">
           <option value="">Tutte le origini</option><option value="alert">Soglie</option><option value="container">Container</option>
           <option value="monitor">Monitor</option><option value="process">Processi</option><option value="power">Alimentazione</option>
-          <option value="auth">Accessi</option><option value="system">Sistema</option><option value="load">Carico</option>
+          <option value="auth">Accessi</option><option value="system">Sistema</option><option value="load">Carico</option><option value="update">Aggiornamenti</option>
         </select>
         <span class="grow"></span>
         <button class="btn danger" id="ev-clear" type="button">Cancella eventi</button>
@@ -331,6 +354,20 @@
   <div class="dlg-head"><h2 id="pd-title">Processo</h2><button class="btn sm ghost" id="pd-close" type="button">Chiudi</button></div>
   <dl class="kv" id="pd-body"></dl>
   <div class="actions wrap" id="pd-actions"></div>
+</dialog>
+
+<dialog id="dlg-upd" class="sheet wide-sheet">
+  <div class="dlg-head"><h2 id="ud-title">Aggiorna</h2><button class="btn sm ghost" id="ud-close" type="button">Chiudi</button></div>
+  <dl class="kv" id="ud-info"></dl>
+  <div id="ud-opts" class="mt">
+    <label class="switch"><input type="checkbox" id="ud-git" checked><span class="track"></span><span>Scarica il codice nuovo (git pull)</span></label>
+    <label class="switch"><input type="checkbox" id="ud-images" checked><span class="track"></span><span>Scarica le immagini nuove (docker compose pull)</span></label>
+    <label class="switch"><input type="checkbox" id="ud-build" checked><span class="track"></span><span>Ricostruisci le immagini del progetto (--build)</span></label>
+  </div>
+  <p class="muted small" id="ud-note"></p>
+  <div id="ud-status" aria-live="polite"></div>
+  <pre class="logs upd-log" id="ud-log" tabindex="0" hidden></pre>
+  <div class="actions wrap"><button class="btn" id="ud-last" type="button" hidden>Log dell'ultimo aggiornamento</button><span class="grow"></span><button class="btn primary" id="ud-go" type="button">Aggiorna</button></div>
 </dialog>
 
 <dialog id="dlg-ctr" class="sheet">

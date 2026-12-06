@@ -9,12 +9,15 @@ A dark, minimal web dashboard for your Raspberry Pi, in a single Docker containe
 - **Overview**: CPU total and per core, memory and swap, temperature, frequency, disk, network, disk I/O, load average. Live every 2 seconds, with sparklines.
 - **History**: 1 hour to 30 days of CPU, memory, temperature, fan speed, network, I/O, load, frequency and disk, with average / min / max and CSV export. Gaps (Pi switched off) show as gaps, not as fake lines.
 - **Load episodes** (in History): when CPU or memory stay above 85 % for at least 10 minutes the dashboard records start, end, average, peak and the processes behind it (CPU in cores, memory, command, container or systemd service). Episodes show as orange bands on the charts and are also logged in Events; one cut short by a reboot (out of memory, for example) is kept. Thresholds and duration are set in **System**; kept for 90 days.
+- **CPU and memory per container** (in History): the busiest containers over time, every minute for 48 hours and as hourly averages for 30 days.
 - **Processes**: search, sort, group by name, details (command, user, memory, open files, listening ports), terminate / kill / pause / resume. PID 1 and the dashboard itself are protected.
 - **Docker**: every container including stopped ones, grouped by Compose project; start, stop, restart, **remove** (stopped ones only, like `docker rm`), bulk actions, details, live logs, per-container **auto-restart**, disk usage and a safe prune (never touches containers or volumes).
+- **Updates**: every 6 hours it checks, without downloading anything, whether the registry has a newer version of each image and whether each Compose project's git repository has new commits. **Update…** on a project runs `git pull`, `docker compose pull` and `docker compose up -d --build` on the Pi, in the project folder, with a live log: no SSH needed. Git runs as the folder's owner, with their SSH keys. It also works for the dashboard itself (it restarts by itself).
 - **Ports and links**: every port in use on the Pi, grouped by project, with what uses it (container, systemd service, program) and where it can be reached from (every network, Tailscale only, the Pi only); Tailscale Serve and Funnel links; conflict warnings; a free-port finder; names, notes, reserved ports and links you add by hand. See [below](#ports-and-links).
 - **Monitor** (uptime-robot style): see [below](#monitor).
 - **Alerts**: temperature, CPU, memory, disk, under-voltage, throttling, containers that stop or become unhealthy, monitor checks that fail or become slow. In the dashboard, by Telegram and/or a generic webhook (ntfy, Discord, Slack, Home Assistant). Each alert fires only after the condition lasts, and reports when it clears.
-- **System**: model, OS, power status, fan speed (Pi 5), disks with a "full in N days" forecast, network interfaces, database backup download, reboot and shutdown (password asked again).
+- **System**: model, OS, power status, fan speed (Pi 5), disks with a "full in N days" forecast, network interfaces, database backup download, reboot and shutdown (password asked again), `apt` packages waiting for an upgrade (listed only, never installed).
+- **Summary, quiet hours and backup** (in System): a daily or weekly summary on Telegram (and the webhook) at the time you choose, with system, Monitor, episodes, alerts, containers, updates and the backup result. During quiet hours only critical alerts go out; the others arrive in one message when they end. Every week, 5 minutes before the summary, a compressed and verified copy of the database goes to `data/backups`; backups are kept for a year. Times follow the Pi's time zone.
 - **Any screen**: phone (bottom bar), tablet (icon rail), desktop (sidebar). A kiosk mode (`/#schermo`) for a wall tablet that keeps the screen awake. Installable as an app (needs HTTPS).
 
 ## Supported hardware
@@ -149,6 +152,9 @@ Everything is set in `.env`. After a change run `docker compose up -d`.
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | empty | Telegram alerts. |
 | `WEBHOOK_URL`, `WEBHOOK_FORMAT` | empty, `json` | Generic webhook for alerts. |
 | `STATUS_PAGE`, `STATUS_TITLE` | `false` | Public (tailnet-only) status page at `/status`. |
+| `UPDATES_SCAN_HOURS` | `6` | How often to look for updates (`0` = never, only on demand). |
+| `PROJECT_UPDATES` | `true` | `false` removes the button that updates a project. |
+| `BACKUP_DIR` | `data/backups` | Where weekly backups go, as a path inside the container (mount another disk as a volume to use it). |
 | `TAILSCALE_SOCKET` | automatic | `tailscaled` socket used to read Serve and Funnel, as a path inside the container. Empty: `/host/run/tailscale/tailscaled.sock`. |
 | `TAILSCALE_SIDECARS` | `true` | Also read Serve and Funnel from `tailscale/tailscale` containers. |
 | `DOCKER_ENABLED` | `true` | `false` turns off container management. |
@@ -198,7 +204,9 @@ All `/api/*` routes need the login cookie, except `/api/login`, `/api/health` an
 | `POST /api/checks-run`, `POST /api/checks-pause` (`{"ids": [1, 2], "minutes": 60}`, `0` resumes) | Run all now, maintenance |
 | `GET /api/status`, `GET /status` | Public status page (only with `STATUS_PAGE=true`) |
 | `GET /api/ports?refresh=1`, `PUT /api/ports/user`, `DELETE /api/ports/user?key=port:tcp/8080` | Ports and Tailscale links, your names, notes and reservations |
-| `GET /api/episodes?range=24h` | Load episodes with their processes |
+| `GET /api/episodes?range=24h`, `GET /api/history/containers?range=24h` | Load episodes, CPU and memory per container |
+| `GET /api/updates`, `POST /api/updates/scan`, `POST /api/updates/projects/{name}` (`{"git":true,"images":true,"build":true}`), `GET /api/updates/jobs/{job}` | Updates: status, check now, update a project, live log |
+| `GET /api/schedule`, `POST /api/summary/send`, `POST /api/backups`, `GET /api/backups/{name}` | Summary and backup schedule, send now, back up now, download |
 | `GET /api/events`, `DELETE /api/events?level=&kind=`, `GET/PUT /api/settings`, `POST /api/settings/test-telegram`, `POST /api/settings/test-webhook` | Events, thresholds, notification tests |
 | `POST /api/power` | Reboot or shutdown (password in the body) |
 | `GET /api/db/download` | Consistent copy of the database |
@@ -218,7 +226,7 @@ Python 3.11 or newer, any OS:
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check . && pytest                       # 109 tests, no Pi or Docker needed
+ruff check . && pytest                       # 123 tests, no Pi or Docker needed
 
 DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # sample data + fake Docker
 ```
@@ -226,7 +234,7 @@ DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # samp
 The frontend is plain JavaScript with no build step. See [CONTRIBUTING.md](CONTRIBUTING.md). Layout:
 
 ```
-app/            main.py (routes), collector.py, episodes.py, monitor.py, alerts.py, docker_api.py, system.py, ports.py,
+app/            main.py (routes), collector.py, episodes.py, scheduler.py, updates.py, report.py, backup.py, monitor.py, alerts.py, docker_api.py, system.py, ports.py,
                 db.py, auth.py, netguard.py, config.py, static/ (HTML, CSS, JS, vendored Chart.js and font)
 tests/          pytest suite, fake Docker, dev server with sample data
 .github/        CI (tests, lint, multi-arch image build), release workflow, issue and PR templates
@@ -246,6 +254,8 @@ tests/          pytest suite, fake Docker, dev server with sample data
 - **Container memory shows "-".** The memory cgroup is off on older Raspberry Pi OS, see [Supported hardware](#supported-hardware).
 - **No "Install app".** It needs HTTPS (the `tailscale serve` variant).
 - **Login works on Tailscale but not on the LAN (or the reverse).** With `COOKIE_SECURE=true` the browser only keeps the cookie over HTTPS, so plain `http://` addresses fail to log in. Use the HTTPS address or set `COOKIE_SECURE=false`.
+- **Update… fails at `git pull`.** The log says why: usually local changes in the folder (`git status` on the Pi), or a private HTTPS repository without stored credentials (use the SSH URL with the folder owner's key).
+- **Restore a backup.** `docker compose down`, `gunzip -c data/backups/raspberry-YYYYMMDD-HHMM.db.gz > data/metrics.db`, `docker compose up -d`.
 - **Forgot the password.** Change `DASH_PASSWORD` in `.env`, `docker compose up -d`.
 
 ## Known limits
