@@ -19,8 +19,7 @@ from . import config, db, docker_api, system
 log = logging.getLogger("updates")
 
 STATE_KEY = "updates"           # esito dell'ultimo controllo
-HISTORY_KEY = "update_jobs"     # ultimi aggiornamenti eseguiti, con il log
-HISTORY_MAX = 30
+HISTORY_KEY = "update_jobs"     # vecchia cronologia nelle impostazioni (spostata nella tabella jobs)
 LOG_MAX = 40_000                # caratteri di log conservati per aggiornamento
 SCAN_TIMEOUT = 300
 _PROJECT = re.compile(r"[a-z0-9][a-z0-9_.-]{0,62}")
@@ -224,21 +223,73 @@ def state() -> dict:
 
 
 # ------------------------------------------------------------------ aggiornamento di un progetto
-def update_script(p: dict, git_pull: bool, pull_images: bool, build: bool) -> str:
+# Azioni che si possono lanciare su un progetto, nell'ordine in cui si eseguono
+ACTIONS = {
+    "fetch": "Guarda le novità (git fetch)",
+    "pull": "Scarica il codice (git pull)",
+    "images": "Scarica le immagini (docker compose pull)",
+    "build": "Ricostruisci le immagini (docker compose build)",
+    "up": "Applica e riavvia (docker compose up -d)",
+    "restart": "Riavvia i container (docker compose restart)",
+    "full": "Aggiornamento completo",
+}
+GIT_ACTIONS = ("fetch", "pull")
+
+
+class Busy(RuntimeError):
+    """Sul progetto c'è già un'azione in corso."""
+
+
+def _prelude(p: dict) -> list[str]:
+    return ["set -e", "export LC_ALL=C",
+            "if docker compose version >/dev/null 2>&1; then DC='docker compose'; "
+            "elif command -v docker-compose >/dev/null 2>&1; then DC=docker-compose; "
+            "else echo 'Docker Compose non trovato sul Raspberry'; exit 127; fi",
+            f"cd {q(p['working_dir'])}", f"echo {q('Cartella: ' + p['working_dir'])}"]
+
+
+def action_script(p: dict, action: str, git_pull: bool = True, pull_images: bool = True, build: bool = True) -> str:
+    """Lo script di un'azione. «full» = git pull + pull delle immagini + up -d --build (ognuno si può togliere)."""
     files = " ".join(f"-f {q(f)}" for f in p["config_files"])
     dc = f"$DC -p {q(p['name'])} {files}"
-    lines = ["set -e", "export LC_ALL=C",
-             "if docker compose version >/dev/null 2>&1; then DC='docker compose'; "
-             "elif command -v docker-compose >/dev/null 2>&1; then DC=docker-compose; "
-             "else echo 'Docker Compose non trovato sul Raspberry'; exit 127; fi",
-             f"cd {q(p['working_dir'])}", f"echo {q('Cartella: ' + p['working_dir'])}"]
-    if git_pull and p["git"]:
-        lines += ["echo; echo '▶ git pull'", _as_owner(p["owner"], p["home"], "git pull --ff-only 2>&1")]
-    if pull_images:
-        lines += ["echo; echo '▶ docker compose pull'", f"{dc} pull --ignore-pull-failures 2>&1"]
-    lines += [f"echo; echo {q('▶ docker compose up -d' + (' --build' if build else ''))}",
-              f"{dc} up -d{' --build' if build else ''} 2>&1", "echo; echo '✔ Aggiornamento completato'"]
+    git = lambda cmd: _as_owner(p["owner"], p["home"], cmd)       # noqa: E731
+    step = lambda title: f"echo; echo {q('▶ ' + title)}"           # noqa: E731
+    lines = _prelude(p)
+    if action == "fetch":
+        lines += [step("git fetch"), git("git fetch --prune 2>&1"),
+                  git('echo; echo "Ramo: $(git rev-parse --abbrev-ref HEAD), '
+                      'ultimo commit qui: $(git log -1 --format=\'%h %s (%cr)\')"; '
+                      'N=$(git rev-list --count HEAD..@{u} 2>/dev/null || echo 0); echo; '
+                      'if [ "$N" = 0 ]; then echo "Nessun commit nuovo: il codice è aggiornato."; '
+                      'else echo "Commit in arrivo ($N):"; '
+                      'git log --no-decorate --format=\'  %h %s (%an, %cr)\' HEAD..@{u} | head -60; fi; '
+                      'C=$(git status --porcelain | wc -l); if [ "$C" != 0 ]; then echo; '
+                      'echo "Attenzione: $C file modificati qui sul Raspberry (git pull potrebbe fermarsi):"; '
+                      'git status --short | head -20; fi')]
+    elif action == "pull":
+        lines += [step("git pull"), git("git pull --ff-only 2>&1")]
+    elif action == "images":
+        lines += [step("docker compose pull"), f"{dc} pull --ignore-pull-failures 2>&1"]
+    elif action == "build":
+        lines += [step("docker compose build --pull"), f"{dc} build --pull 2>&1"]
+    elif action == "up":
+        lines += [step("docker compose up -d"), f"{dc} up -d 2>&1"]
+    elif action == "restart":
+        lines += [step("docker compose restart"), f"{dc} restart 2>&1"]
+    elif action == "full":
+        if git_pull and p["git"]:
+            lines += [step("git pull"), git("git pull --ff-only 2>&1")]
+        if pull_images:
+            lines += [step("docker compose pull"), f"{dc} pull --ignore-pull-failures 2>&1"]
+        lines += [step("docker compose up -d" + (" --build" if build else "")), f"{dc} up -d{' --build' if build else ''} 2>&1"]
+    else:
+        raise ValueError("Azione non valida")
+    lines.append("echo; echo '✔ Fatto'")
     return "\n".join(lines)
+
+
+def update_script(p: dict, git_pull: bool, pull_images: bool, build: bool) -> str:
+    return action_script(p, "full", git_pull, pull_images, build)
 
 
 def running_jobs() -> list[dict]:
@@ -248,93 +299,115 @@ def running_jobs() -> list[dict]:
         return []
 
 
-def start_update(name: str, git_pull: bool = True, pull_images: bool = True, build: bool = True) -> str:
+def start_action(name: str, action: str = "full", git_pull: bool = True, pull_images: bool = True, build: bool = True) -> str:
+    if action not in ACTIONS:
+        raise ValueError("Azione non valida")
     projs = projects()
     p = projs.get(name)
     if not p:
         raise LookupError("Progetto non trovato")
     if not p["updatable"]:
         raise PermissionError(p["why"] or "Questo progetto non si può aggiornare dalla dashboard")
+    if action in GIT_ACTIONS and not p["git"]:
+        raise PermissionError("La cartella del progetto non è un repository git")
     if any(j["target"] == name for j in running_jobs()):
-        raise ValueError("Un aggiornamento di questo progetto è già in corso")
-    job = docker_api.run_host_job("update", name, update_script(p, git_pull, pull_images, build))
-    what = ", ".join(x for x, on in (("git pull", git_pull and p["git"]), ("pull delle immagini", pull_images),
-                                    ("build", build), ("riavvio", True)) if on)
-    db.add_event("info", "update", f"Aggiornamento di «{name}» avviato dalla dashboard ({what})")
+        raise Busy("Su questo progetto c'è già un'azione in corso: aspetta che finisca")
+    job = docker_api.run_host_job("update", name, action_script(p, action, git_pull, pull_images, build), {"pi-dashboard.action": action})
+    db.job_save({"name": job, "project": name, "action": action, "started": int(time.time())})
+    label = ACTIONS[action]
+    if action == "full":
+        label += " (" + ", ".join(x for x, on in (("git pull", git_pull and p["git"]), ("pull delle immagini", pull_images),
+                                                  ("build", build), ("riavvio", True)) if on) + ")"
+    db.add_event("info", "update", f"«{name}»: {label[0].lower() + label[1:]} avviato dalla dashboard")
     return job
 
 
+def start_update(name: str, git_pull: bool = True, pull_images: bool = True, build: bool = True) -> str:
+    return start_action(name, "full", git_pull, pull_images, build)
+
+
 def job_log(name: str) -> dict:
-    """Log di un aggiornamento: dal container se è ancora lì, altrimenti dallo storico."""
+    """Log di un'azione: dal container se sta ancora girando, altrimenti dalla cronologia."""
     try:
         job = next((j for j in docker_api.host_jobs("update") if j["name"] == name), None)
     except docker_api.DockerUnavailable:
         job = None
+    rec = db.job_get(name)
     if job:
-        return {"name": name, "project": job["target"], "running": job["running"], "ok": None if job["running"] else job["exit_code"] == 0,
-                "log": docker_api.job_logs(name), "started": job["started"]}
-    for h in history():
-        if h["name"] == name:
-            return {**h, "running": False}
-    raise LookupError("Aggiornamento non trovato")
+        return {"name": name, "project": job["target"], "action": job.get("action") or (rec or {}).get("action", "full"),
+                "running": job["running"], "ok": None if job["running"] else job["exit_code"] == 0,
+                "log": docker_api.job_logs(name), "started": job["started"], "ended": None}
+    if rec:
+        return {**rec, "running": rec["ended"] is None}
+    raise LookupError("Azione non trovata")
 
 
-def history() -> list[dict]:
-    return db.get_setting(HISTORY_KEY, []) or []
+def _migrate_history() -> None:
+    """Le prime versioni tenevano la cronologia nelle impostazioni: la sposto nella tabella."""
+    old = db.get_setting(HISTORY_KEY, None)
+    if old:
+        for h in old:
+            db.job_save({**h, "action": h.get("action", "full")})
+        db.set_setting(HISTORY_KEY, [])
+
+
+def history(project: str | None = None, limit: int = 100) -> list[dict]:
+    _migrate_history()
+    return db.jobs_list(project, limit)
 
 
 def poll_jobs() -> list[dict]:
-    """Registra gli aggiornamenti finiti (anche quelli conclusi mentre la dashboard si riavviava) e pulisce i container."""
+    """Registra le azioni finite (anche quelle concluse mentre la dashboard si riavviava) e pulisce i container."""
     try:
         done = [j for j in docker_api.host_jobs() if not j["running"]]
     except docker_api.DockerUnavailable:
         return []
     recorded = []
-    hist = history()
     for j in done:
         if j["kind"] != "update":
             if time.time() - j["started"] > SCAN_TIMEOUT * 2:      # controlli rimasti orfani
                 docker_api.remove_job(j["name"])
             continue
         try:
-            text = docker_api.job_logs(j["name"], 2000)
+            text = docker_api.job_logs(j["name"], 3000)
         except (LookupError, docker_api.DockerUnavailable):
             text = ""
         ok = j["exit_code"] == 0
-        rec = {"name": j["name"], "project": j["target"], "started": j["started"], "ended": int(time.time()),
+        action = j.get("action") or (db.job_get(j["name"]) or {}).get("action") or "full"
+        rec = {"name": j["name"], "project": j["target"], "action": action, "started": j["started"], "ended": int(time.time()),
                "ok": ok, "exit_code": j["exit_code"], "log": text[-LOG_MAX:]}
-        hist.insert(0, rec)
+        db.job_save(rec)
         recorded.append(rec)
         dur = max(0, rec["ended"] - j["started"])
+        what = ACTIONS.get(action, action)
         if ok:
-            db.add_event("info", "update", f"Progetto «{j['target']}» aggiornato ({dur // 60} min {dur % 60} s)")
+            db.add_event("info", "update", f"«{j['target']}»: {what[0].lower() + what[1:]} riuscito ({dur // 60} min {dur % 60} s)")
         else:
             last = next((ln for ln in reversed(text.strip().splitlines()) if ln.strip()), "")
-            db.add_event("crit", "update", f"Aggiornamento di «{j['target']}» non riuscito (codice {j['exit_code']}): {last[:160]}")
+            db.add_event("crit", "update", f"«{j['target']}»: {what[0].lower() + what[1:]} non riuscito "
+                                           f"(codice {j['exit_code']}): {last[:160]}")
         docker_api.remove_job(j["name"])
-    if recorded:
-        db.set_setting(HISTORY_KEY, hist[:HISTORY_MAX])
     return recorded
 
 
 def overview() -> dict:
-    """Tutto quello che serve alla pagina: stato dei progetti, ultimo controllo, aggiornamenti in corso e recenti."""
+    """Tutto quello che serve alla pagina: stato dei progetti, ultimo controllo, azioni in corso e cronologia."""
     try:
         projs = projects()
         error = None
     except docker_api.DockerUnavailable as e:
         projs, error = {}, str(e)
     st = state()
-    hist = history()
+    hist = history(limit=150)
     out = {}
     for name, p in projs.items():
         s = (st.get("projects") or {}).get(name) or {}
-        last = next((h for h in hist if h["project"] == name), None)
+        last = next((h for h in hist if h["project"] == name and h["ended"]), None)
         out[name] = {"name": name, "working_dir": p["working_dir"], "config_files": p["config_files"], "git": p["git"],
                      "owner": p["owner"], "updatable": p["updatable"], "why": p["why"], "has_self": p["has_self"],
                      "containers": p["containers"], "status": s,
                      "images": [i for i in st.get("images", []) if i.get("project") == name],
-                     "last": {k: last[k] for k in ("name", "started", "ended", "ok")} if last else None}
+                     "last": {k: last[k] for k in ("name", "action", "started", "ended", "ok")} if last else None}
     return {"projects": out, "scan": {"ts": st.get("ts"), "error": st.get("error"), "running": scanning()},
-            "apt": st.get("apt"), "running": running_jobs(), "error": error,
+            "apt": st.get("apt"), "running": running_jobs(), "error": error, "actions": ACTIONS, "jobs": hist,
             "enabled": config.PROJECT_UPDATES, "count": sum(1 for p in out.values() if (p["status"] or {}).get("available"))}

@@ -34,6 +34,7 @@ class Result(NamedTuple):
     ms: float | None
     err: str | None
     cert_days: int | None = None
+    detail: dict | None = None      # per capire un errore: codice HTTP, indirizzo finale, inizio della risposta...
 
 
 # ------------------------------------------------------------------ validazione
@@ -173,9 +174,13 @@ def _http(target: str, opts: dict, timeout: float, check_cert: bool) -> Result:
     with httpx.Client(timeout=timeout, follow_redirects=True, max_redirects=5,
                       verify=opts.get("verify_tls", True)) as cl:
         with cl.stream(method, target, headers=headers) as r:
-            body = _read_body(r) if (keyword or jpath) else b""
-            ms = round((time.perf_counter() - t0) * 1000, 1)
             code = r.status_code
+            status_ok = any(lo <= code <= hi for lo, hi in spec)
+            # il corpo serve per parola chiave e JSON, e per mostrare cosa ha risposto quando qualcosa non va
+            body = _read_body(r) if (keyword or jpath or not status_ok) and method != "HEAD" else b""
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            detail = {"status": code, "url": str(r.url), "redirects": len(r.history),
+                      "content_type": r.headers.get("content-type", ""), "server": r.headers.get("server", "")}
     err = None
     if not any(lo <= code <= hi for lo, hi in spec):
         err = f"HTTP {code} (atteso {opts.get('expect_status') or LEGACY_EXPECT})"
@@ -200,7 +205,9 @@ def _http(target: str, opts: dict, timeout: float, check_cert: bool) -> Result:
     u = urlparse(target)
     if check_cert and u.scheme == "https" and opts.get("verify_tls", True) and opts.get("ssl_warn_days", 0):
         days = cert_days_left(u.hostname, u.port or 443, min(timeout, 5))
-    return Result(err is None, ms, err, days)
+    if err:
+        detail["body"] = body[:3000].decode("utf-8", "replace")
+    return Result(err is None, ms, err, days, detail)
 
 
 def run_check(kind: str, target: str, timeout: float | None = None, opts: dict | None = None,
@@ -216,10 +223,185 @@ def run_check(kind: str, target: str, timeout: float | None = None, opts: dict |
         with socket.create_connection((host.strip("[]"), int(port)), timeout=timeout):
             pass
         return Result(True, round((time.perf_counter() - t0) * 1000, 1), None)
-    except httpx.TimeoutException:
-        return Result(False, None, "timeout")
+    except httpx.TimeoutException as e:
+        return Result(False, None, "timeout", None, {"type": e.__class__.__name__})
     except (httpx.HTTPError, OSError) as e:
-        return Result(False, None, (str(e) or e.__class__.__name__)[:120])
+        cause = e.__cause__ or e.__context__
+        full = str(e) or e.__class__.__name__
+        if cause and str(cause) and str(cause) not in full:
+            full += f" ({cause})"
+        return Result(False, None, full[:500], None, {"type": e.__class__.__name__, "errno": getattr(e, "errno", None)})
+
+
+# ------------------------------------------------------------------ spiegazione degli errori e diagnosi
+HINTS = [
+    (r"^HTTP 5\d\d", "http5"), (r"^HTTP 404", "http404"), (r"^HTTP 40[13]", "http401"), (r"^HTTP 3\d\d", "http3"),
+    (r"^HTTP 4\d\d", "http4"), (r"^Parola", "keyword"), (r"non è JSON", "notjson"), (r"^Campo JSON", "jsonfield"),
+    (r"getaddrinfo|Name or service not known|nodename nor servname|name resolution|No address associated|"
+     r"Name does not resolve|\[Errno -[235]\]|11001", "dns"),
+    (r"refused|Errno 111|10061", "refused"),
+    (r"No route to host|Errno 113|unreachable|Errno 101|10051|10065", "unreachable"),
+    (r"CERTIFICATE_VERIFY_FAILED|certificate verify failed|SSL:|TLSV1_ALERT|WRONG_VERSION_NUMBER", "tls"),
+    (r"reset|RemoteProtocolError|Server disconnected|EOF occurred", "reset"),
+    (r"timed out|timeout|Errno 110|10060", "timeout"),
+    (r" = ", "jsonvalue"),
+]
+HINT_TEXT = {
+    "dns": "Il nome non diventa un indirizzo (DNS). Controlla di averlo scritto giusto. Se finisce in .ts.net serve "
+           "Tailscale attivo sul Raspberry con MagicDNS acceso; se è un nome della rete di casa, il router potrebbe non conoscerlo.",
+    "refused": "Il dispositivo risponde, ma su quella porta non c'è nessun servizio in ascolto: il programma o il container "
+               "è fermo, oppure ascolta su un'altra porta o solo su 127.0.0.1.",
+    "timeout": "Nessuna risposta in tempo: il dispositivo è spento o non raggiungibile, un firewall blocca la porta, "
+               "oppure il servizio è bloccato o troppo lento (puoi alzare il timeout nelle opzioni avanzate).",
+    "unreachable": "La rete non arriva a quell'indirizzo: il dispositivo è su un'altra rete, Tailscale o la VPN sono spenti, "
+                   "o l'indirizzo è sbagliato.",
+    "tls": "Il certificato HTTPS non va bene (scaduto, autofirmato o fatto per un altro nome). Se è un tuo servizio con "
+           "certificato autofirmato, spegni «Verifica il certificato HTTPS» nelle opzioni avanzate.",
+    "http5": "Il servizio risponde ma con un errore interno (5xx): guarda i log del servizio o del container. 502 o 504 "
+             "di solito vogliono dire che il proxy (Tailscale Serve, nginx...) non raggiunge il servizio che c'è dietro.",
+    "http404": "Quell'indirizzo non esiste (404): controlla il percorso dopo il nome, per esempio /health oppure /api/health.",
+    "http401": "Serve l'autorizzazione (401 o 403): aggiungi l'intestazione con il token nelle opzioni avanzate, "
+               "oppure usa un endpoint pubblico.",
+    "http4": "Il servizio rifiuta la richiesta (4xx): controlla indirizzo, metodo e intestazioni.",
+    "http3": "Il servizio rimanda a un altro indirizzo e quel codice non è tra quelli accettati: aggiungilo ai codici "
+             "accettati oppure usa direttamente l'indirizzo finale.",
+    "keyword": "La pagina risponde ma non contiene la parola cercata: forse è cambiata, oppure arriva una pagina di "
+               "login o di errore. Guarda la risposta qui sotto.",
+    "notjson": "L'health endpoint non risponde in JSON: probabilmente l'indirizzo porta a una pagina HTML "
+               "(login, errore del proxy). Guarda la risposta qui sotto.",
+    "jsonfield": "Nel JSON non c'è il campo indicato: controlla il percorso (es. status oppure checks.database.status) "
+                 "confrontandolo con la risposta qui sotto.",
+    "jsonvalue": "Il servizio dice di non stare bene: il campo dell'health endpoint ha un valore diverso da quello atteso. "
+                 "La risposta completa dice quale parte non funziona.",
+    "reset": "La connessione si è chiusa a metà: il servizio si è riavviato o è andato in crash mentre rispondeva.",
+}
+
+
+def hint_for(err: str | None) -> str | None:
+    """Una spiegazione semplice dell'errore e cosa controllare."""
+    if not err:
+        return None
+    for pattern, key in HINTS:
+        if re.search(pattern, err, re.IGNORECASE):
+            return HINT_TEXT[key]
+    return None
+
+
+def _local_ips() -> set[str]:
+    from . import system
+    ips = {"127.0.0.1", "::1"}
+    try:
+        for i in system.network_interfaces():
+            ips.update(i["ipv4"])
+            ips.update(i["ipv6"])
+    except Exception:
+        pass
+    return ips
+
+
+def _port_owner_hint(port: int) -> str | None:
+    """Per un servizio sul Raspberry: chi usava quella porta (dalla sezione Porte)."""
+    try:
+        from . import ports
+        e = next((x for x in ports.overview()["ports"] if x["proto"] == "tcp" and x["port"] == port), None)
+    except Exception:
+        return None
+    if not e:
+        return f"Sul Raspberry nessun programma ascolta sulla porta {port} e nessun container la usa."
+    stopped = [o["name"] for o in e["owners"] if o.get("kind") == "container" and not o.get("running")]
+    if stopped:
+        return f"La porta {port} è del container «{stopped[0]}», che adesso è fermo: avvialo dalla pagina Container."
+    return None
+
+
+def _step(name: str, ok: bool, text: str, ms: float | None = None, hint: str | None = None, data: dict | None = None) -> dict:
+    return {"name": name, "ok": ok, "text": text, "ms": ms, "hint": hint, "data": data or {}}
+
+
+def diagnose(c: dict) -> dict:
+    """Controllo passo per passo: nome (DNS), connessione, certificato, risposta. Si ferma al primo passo che non va."""
+    kind, target, opts = c["kind"], c["target"], c.get("opts") or {}
+    timeout = min(float(opts.get("timeout", 10) or 10), 15)
+    steps: list[dict] = []
+    if kind == "http":
+        u = urlparse(target)
+        host, port, tls = u.hostname or "", u.port or (443 if u.scheme == "https" else 80), u.scheme == "https"
+    else:
+        host, _, p = target.rpartition(":")
+        host, port, tls = host.strip("[]"), int(p), False
+
+    def done() -> dict:
+        bad = next((s for s in steps if not s["ok"]), None)
+        summary = (bad["hint"] or bad["text"]) if bad else \
+            "Adesso funziona tutto: il problema potrebbe essere stato temporaneo (riavvio, rete, carico)."
+        return {"ts": int(time.time()), "ok": bad is None, "summary": summary, "steps": steps, "target": target}
+
+    # 1. nome -> indirizzi
+    t0 = time.perf_counter()
+    try:
+        ips = list(dict.fromkeys(i[4][0] for i in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)))
+        literal = host in ips
+        steps.append(_step("Indirizzo", True, "È già un indirizzo IP" if literal else f"{host} → {', '.join(ips[:4])}",
+                           round((time.perf_counter() - t0) * 1000, 1)))
+    except (socket.gaierror, UnicodeError) as e:
+        steps.append(_step("Indirizzo", False, f"{host} non si risolve: {e}", hint=HINT_TEXT["dns"]))
+        return done()
+    # 2. connessione alla porta
+    ok_ip, errors = None, []
+    for ip in ips[:3]:
+        t0 = time.perf_counter()
+        try:
+            with socket.create_connection((ip, port), timeout=timeout):
+                ok_ip = ip
+            steps.append(_step("Connessione", True, f"Porta {port} aperta su {ip}", round((time.perf_counter() - t0) * 1000, 1)))
+            break
+        except OSError as e:
+            errors.append((ip, e))
+    if ok_ip is None:
+        ip, e = errors[0]
+        msg = "nessuna risposta (timeout)" if isinstance(e, (socket.timeout, TimeoutError)) else (str(e) or e.__class__.__name__)
+        hint = hint_for(msg) or hint_for(str(e))
+        if ip in _local_ips() or ip.startswith("127."):
+            hint = " ".join(x for x in (hint, _port_owner_hint(port)) if x)
+        steps.append(_step("Connessione", False, f"Porta {port} su {ip}: {msg}", hint=hint))
+        return done()
+    # 3. certificato
+    if tls:
+        t0 = time.perf_counter()
+        verify = opts.get("verify_tls", True)
+        try:
+            ctx = ssl.create_default_context()
+            if not verify:
+                ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+            with socket.create_connection((ok_ip, port), timeout=timeout) as raw:
+                with ctx.wrap_socket(raw, server_hostname=host) as s_:
+                    cert = s_.getpeercert() or {}
+                    version = s_.version()
+            data = {"version": version}
+            if cert:
+                subj = dict(x[0] for x in cert.get("subject", ()))
+                issuer = dict(x[0] for x in cert.get("issuer", ()))
+                days = int((ssl.cert_time_to_seconds(cert["notAfter"]) - time.time()) // 86400)
+                data.update(subject=subj.get("commonName"), issuer=issuer.get("organizationName") or issuer.get("commonName"),
+                            days=days, names=[v for k, v in cert.get("subjectAltName", ()) if k == "DNS"][:6])
+                text = f"Valido per {data['subject']}, emesso da {data['issuer']}, scade tra {days} giorni ({version})"
+            else:
+                text = f"Connessione cifrata ({version}), certificato non verificato come chiesto nelle opzioni"
+            steps.append(_step("Certificato", True, text, round((time.perf_counter() - t0) * 1000, 1), data=data))
+        except (ssl.SSLError, OSError, ValueError, KeyError) as e:
+            reason = getattr(e, "verify_message", None) or getattr(e, "reason", None) or str(e)
+            steps.append(_step("Certificato", False, f"Certificato non valido: {reason}", hint=HINT_TEXT["tls"]))
+            return done()
+    # 4. risposta (come la vede il controllo vero)
+    if kind == "http":
+        res = run_check("http", target, timeout=timeout, opts=opts)
+        d = res.detail or {}
+        info = f"HTTP {d['status']} in {res.ms} ms" if d.get("status") else (res.err or "")
+        if d.get("redirects"):
+            info += f", dopo {d['redirects']} reindirizzamenti verso {d['url']}"
+        steps.append(_step("Risposta", res.ok, info if res.ok else f"{res.err} ({info})" if d.get("status") else res.err or "errore",
+                           res.ms, None if res.ok else hint_for(res.err), d))
+    return done()
 
 
 def paused(c: dict, now: float) -> bool:
@@ -329,7 +511,7 @@ class Monitor:
         if st is None:
             st = {"fails": 0, "down": db.open_incident_id(cid) is not None, "first_fail": None, "cert_warned": False,
                   "slow": False, "slow_n": 0}
-        st.update(ok=ok, ms=ms, err=err, ts=ts)
+        st.update(ok=ok, ms=ms, err=err, ts=ts, detail=(res[4] if len(res) > 4 else None) if not ok else None)
         if cert is not None:
             st["cert_days"] = cert
         if paused(c, ts):

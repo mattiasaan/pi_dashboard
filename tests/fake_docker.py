@@ -172,19 +172,21 @@ def install(monkeypatch=None):
             raise RuntimeError("manifest unknown")
         return "sha256:" + STATE["registry"][ref]
 
-    def run_host_job(kind, target, script):
+    def run_host_job(kind, target, script, labels=None):
         import time as _t
         name = f"pidash-{kind}-{target}-{len(STATE['jobs'])}"
         out, code, secs = STATE["job_output"].get(kind, ("", 0, 0))
         STATE["jobs"].append({"name": name, "kind": kind, "target": target, "started": int(_t.time()), "t0": _t.time(),
-                              "secs": secs, "exit_code": code, "log": out, "script": script})
+                              "secs": secs, "exit_code": code, "log": out, "script": script,
+                              "action": (labels or {}).get("pi-dashboard.action")})
         STATE["calls"].append(("job", kind, target))
         return name
 
     def _job_view(j):
         import time as _t
         running = _t.time() - j["t0"] < j["secs"]
-        return {"name": j["name"], "kind": j["kind"], "target": j["target"], "started": j["started"], "running": running,
+        return {"name": j["name"], "kind": j["kind"], "target": j["target"], "action": j.get("action"),
+                "started": j["started"], "running": running,
                 "exit_code": None if running else j["exit_code"], "finished_at": None}
 
     def host_jobs(kind=None):

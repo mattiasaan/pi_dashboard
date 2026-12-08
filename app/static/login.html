@@ -21,6 +21,21 @@
     <p class="err" id="err" role="alert"></p>
     <button class="btn primary" type="submit">Accedi</button>
   </form>
+
+  <form id="f2" autocomplete="off" hidden>
+    <div>
+      <h1>Codice su Telegram</h1>
+      <p class="lead" style="margin:0">È la prima volta che entri da questo dispositivo: ti ho mandato un codice di 6 cifre sul Telegram della dashboard.</p>
+    </div>
+    <div class="field">
+      <label for="code">Codice</label>
+      <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" required class="code-input">
+    </div>
+    <label class="switch"><input type="checkbox" id="remember" checked><span class="track"></span><span id="remember-l">Ricorda questo dispositivo</span></label>
+    <p class="err" id="err2" role="alert"></p>
+    <button class="btn primary" type="submit">Entra</button>
+    <div class="login-links"><button class="linkbtn" type="button" id="resend">Mandami un altro codice</button><button class="linkbtn" type="button" id="back">Torna alla password</button></div>
+  </form>
 </main>
 <script src="/static/login.js"></script>
 </body>

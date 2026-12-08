@@ -22,6 +22,8 @@ DEFAULTS = {
     "quiet": False, "quiet_start": "23:00", "quiet_end": "07:30",
     # backup settimanale del database, 5 minuti prima del riepilogo (stesso giorno e ora), tenuto per un anno
     "backup": True,
+    # verifica in due passaggi via Telegram per i dispositivi nuovi (solo con il bot configurato e TWOFA=true)
+    "twofa": True,
 }
 LIMITS = {
     "temp_warn": (40, 100), "temp_crit": (40, 110), "cpu_high": (10, 100), "cpu_secs": (10, 3600),
@@ -69,6 +71,17 @@ def validate_settings(data: dict) -> dict:
 
 def telegram_enabled() -> bool:
     return bool(config.TELEGRAM_TOKEN and config.TELEGRAM_CHAT)
+
+
+def send_telegram_sync(text: str) -> None:
+    """Invio che aspetta la risposta di Telegram (per i codici di accesso): solleva RuntimeError se non parte."""
+    try:
+        r = httpx.post(f"https://api.telegram.org/bot{config.TELEGRAM_TOKEN}/sendMessage",
+                       json={"chat_id": config.TELEGRAM_CHAT, "text": text}, timeout=10)
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"Telegram non raggiungibile ({e.__class__.__name__})") from None
+    if r.status_code != 200:
+        raise RuntimeError(f"Telegram ha risposto {r.status_code}")
 
 
 def send_telegram(text: str) -> None:

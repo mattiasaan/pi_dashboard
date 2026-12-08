@@ -101,8 +101,8 @@ const S = {
 };
 const WINDOW = 300; // secondi mostrati nei grafici live e nelle sparkline
 const MAX_LIVE = 400;
-const TABS = ['panoramica', 'storico', 'processi', 'container', 'porte', 'monitor', 'sistema', 'eventi', 'schermo'];
-const MORE_TABS = ['porte', 'monitor', 'sistema', 'eventi', 'schermo'];
+const TABS = ['panoramica', 'storico', 'processi', 'container', 'aggiornamenti', 'porte', 'monitor', 'sistema', 'eventi', 'schermo'];
+const MORE_TABS = ['aggiornamenti', 'porte', 'monitor', 'sistema', 'eventi', 'schermo'];
 
 // ------------------------------------------------------------------ grafici
 const C = { s1: '#3987e5', s2: '#d95926', s3: '#199e70', s4: '#c98500', s7: '#9085e9', grid: '#2c2c2a', axis: '#383835', muted: '#94938a' };
@@ -195,6 +195,8 @@ function route() {
   $$('[data-tab]').forEach((a) => (a.dataset.tab === t ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
   $('#tb-more').classList.toggle('on', MORE_TABS.includes(t));
   if ($('#dlg-more').open) $('#dlg-more').close();
+  closeMenu();
+  if (LAY.editing && LAY.editing !== t) layEdit(LAY.editing, false);
   document.body.classList.toggle('kiosk', t === 'schermo');
   if (t === 'schermo' && was !== 'schermo') kioskStart(); else if (was === 'schermo' && t !== 'schermo') kioskStop();
   tasks.forEach((x) => { if (!x.tabs || x.tabs.includes(t)) x.last = 0; });
@@ -424,14 +426,20 @@ const RANGE_S = { '1h': 3600, '6h': 21600, '24h': 86400, '7d': 604800, '30d': 25
 
 function initHistory() {
   if (Object.keys(HCH).length) return;
-  $('#hist-grid').innerHTML = HIST.map((h) => `
-    <div class="panel" id="hp-${h.id}"><div class="panel-head"><h2>${h.title}</h2><div class="legend" id="lg-${h.id}"></div></div>
+  const grid = $('#hist-grid');
+  grid.innerHTML = HIST.map((h) => `
+    <div class="panel lay-block" id="hp-${h.id}" data-block="${h.id}"><div class="panel-head"><h2>${h.title}</h2><div class="legend" id="lg-${h.id}"></div>
+      <button class="icon-btn" type="button" data-big="${h.id}" aria-label="${h.title} a tutto schermo, con altre misure sovrapposte" title="A tutto schermo e sovrapponi"><svg class="ic"><use href="#i-expand"/></svg></button></div>
     <div class="muted" id="sum-${h.id}" style="font-size:12.5px;margin:-6px 0 8px;min-height:19px"></div>
     <div class="chart-box tall"><canvas id="h-${h.id}" role="img" aria-label="${h.title}"></canvas></div></div>`).join('');
+  // episodi e grafici dei container fanno parte della stessa griglia: si spostano e si allargano come gli altri
+  grid.prepend($('#ep-panel'));
+  grid.append(...$('#ctr-hist').children);
   for (const h of HIST) {
     HCH[h.id] = makeChart($('#h-' + h.id), { series: h.series, yMax: h.yMax, yMin: h.yMin, yFmt: FMT[h.fmt], xFmt: (v) => xFmtRange(v), tipTitle: (v) => fmtTime(v, true) });
     if (h.series.length > 1) legend($('#lg-' + h.id), h.series);
   }
+  applyLayout('storico');
 }
 const xFmtRange = (v) => (histRange === '1h' || histRange === '6h' || histRange === '24h' ? hhmm(v) : fmtTime(v).replace(',', ''));
 
@@ -472,8 +480,9 @@ async function loadHistory() {
   const noFan = !(s.fan_rpm || []).some((v) => v != null);
   $('#hp-fan').hidden = noFan && !!S.info && !S.info.pi?.fan;
   renderEpisodes();
-  $('#ctr-hist').hidden = !ctr;
+  $('[data-block="ccpu"]').hidden = $('[data-block="cmem"]').hidden = !ctr;
   if (ctr) renderCtrHistory(ctr);
+  if ($('#dlg-big').open) drawBig();
 }
 
 // ---- CPU e memoria per container: i più attivi dell'intervallo
@@ -624,7 +633,8 @@ async function procSignal(pid, name, sig) {
 }
 
 // ------------------------------------------------------------------ container
-const CT = { busy: new Set(), data: [], filter: store.get('cfilter', 'all'), q: '', loaded: false, error: null };
+const CT = { busy: new Set(), data: [], filter: store.get('cfilter', 'all'), q: '', loaded: false, error: null,
+  view: store.get('cview', 'cards'), collapsed: new Set(store.get('ccollapsed', [])) };
 const isStopped = (c) => c.status !== 'running';
 
 function ctrStatus(c) {
@@ -642,57 +652,148 @@ function ctrPortHTML(p) {
   return `<a class="link" href="${esc(webUrl(location.hostname, +m[1]))}" target="_blank" rel="noopener noreferrer" title="Apri in una nuova scheda">${m[1]}</a>→${m[2]}/${m[3]}`;
 }
 
-function ctrCard(c) {
-  const run = c.status === 'running', busy = CT.busy.has(c.name), n = esc(c.name);
-  const bad = !run && (c.exit_code || c.oom_killed);
+// un container con qualcosa che non va: fermo con errore, non sano, in riavvio continuo
+const ctrProblem = (c) => c.health === 'unhealthy' || c.status === 'restarting' || (isStopped(c) && (c.exit_code || c.oom_killed));
+const ctrSince = (c) => {
   const started = parseISO(c.started_at), finished = parseISO(c.finished_at);
-  const meta = [];
-  meta.push(run ? (started ? `In esecuzione da ${dur(Date.now() / 1000 - started)}` : 'In esecuzione') : (finished ? `Fermo da ${dur(Date.now() / 1000 - finished)}` : 'Mai avviato'));
+  return !isStopped(c) ? (started ? dur(Date.now() / 1000 - started) : '') : (finished ? dur(Date.now() / 1000 - finished) : 'mai avviato');
+};
+const ctrMenuBtn = (c) => `<button type="button" class="icon-btn" aria-haspopup="menu" aria-expanded="false" data-cmenu="${esc(c.name)}" aria-label="Altre azioni per ${esc(c.name)}" title="Altre azioni"><svg class="ic"><use href="#i-dots"/></svg></button>`;
+
+// azioni a vista: una sola principale (Avvia se è fermo, Riavvia se gira), il log, e il resto nel menu «⋯»
+function ctrMainActs(c) {
+  const busy = CT.busy.has(c.name), n = esc(c.name);
+  const main = c.is_self ? '' : isStopped(c)
+    ? `<button class="btn sm primary" data-ca="start" data-n="${n}" ${busy ? 'disabled' : ''}>${busy ? 'Avvio…' : 'Avvia'}</button>`
+    : `<button class="btn sm" data-ca="restart" data-n="${n}" ${busy ? 'disabled' : ''}>${busy ? 'Riavvio…' : 'Riavvia'}</button>`;
+  return `${main}<button class="btn sm" data-ca="logs" data-n="${n}">Log</button>`;
+}
+
+function ctrTags(c) {
+  const t = [];
+  if (UPD.images.get(c.name)?.update) t.push('<span class="tag warn" title="Nel registro c\'è una versione più nuova di questa immagine">Immagine nuova</span>');
+  if (c.autorestart) t.push('<span class="tag" title="Se si ferma senza che l\'abbia fermato la dashboard, riparte da solo">Riavvio automatico</span>');
+  if (c.is_self) t.push('<span class="tag">Questa dashboard</span>');
+  return t.join('');
+}
+
+function ctrCard(c) {
+  const run = !isStopped(c), bad = ctrProblem(c);
+  const since = ctrSince(c);
+  const meta = [run ? (since ? `In esecuzione da ${since}` : 'In esecuzione') : since === 'mai avviato' ? 'Mai avviato' : `Fermo da ${since}`];
   if (c.ports.length) meta.push(`Porte: ${c.ports.map(ctrPortHTML).join(', ')}`);
-  meta.push(`Riavvio Docker: ${esc(c.restart_policy)}`);
   const memPct = c.mem_limit && c.mem_used != null ? Math.min(100, c.mem_used / c.mem_limit * 100) : 0;
   const res = run ? `<div class="ctr-res">
       <div><div class="k"><span>CPU</span><b>${c.cpu == null ? '-' : n1.format(c.cpu) + '%'}</b></div><div class="bar"><span style="width:${Math.min(100, c.cpu || 0)}%;background:var(--s1)"></span></div></div>
       <div><div class="k"><span>Memoria</span><b>${c.mem_used == null ? '-' : bytes(c.mem_used, 0)}</b></div><div class="bar"><span style="width:${memPct}%"></span></div></div></div>` : '';
-  const acts = c.is_self ? '<span class="muted">Questa dashboard</span><span class="grow"></span>'
-    : (run ? `<button class="btn sm" data-ca="restart" data-n="${n}" ${busy ? 'disabled' : ''}>Riavvia</button><button class="btn sm danger" data-ca="stop" data-n="${n}" ${busy ? 'disabled' : ''}>Ferma</button>`
-      : `<button class="btn sm primary" data-ca="start" data-n="${n}" ${busy ? 'disabled' : ''}>${busy ? 'Avvio…' : 'Avvia'}</button><button class="btn sm danger" data-ca="remove" data-n="${n}" ${busy ? 'disabled' : ''} title="Elimina il container da Docker (volumi e immagine restano)">Rimuovi</button>`);
+  const tags = ctrTags(c);
   return `<article class="panel ctr ${run ? '' : 'stopped'} ${bad ? 'down-bad' : ''}">
-    <div class="ctr-top"><div><div class="ctr-name">${n}</div><div class="ctr-img">${esc(c.image)}</div></div>${ctrStatus(c)}</div>
-    ${UPD.images.get(c.name)?.update ? '<div><span class="tag warn" title="Nel registro c\'è una versione più nuova di questa immagine">Immagine nuova disponibile</span></div>' : ''}
+    <div class="ctr-top"><div><div class="ctr-name">${esc(c.name)}</div><div class="ctr-img">${esc(c.image)}</div></div>${ctrStatus(c)}</div>
+    ${tags ? `<div class="tags">${tags}</div>` : ''}
     <div class="ctr-meta">${meta.map((m) => `<span>${m}</span>`).join('')}</div>${res}
-    <div class="ctr-act">${acts}<button class="btn sm" data-ca="logs" data-n="${n}">Log</button><button class="btn sm" data-ca="details" data-n="${n}">Dettagli</button></div>
-    ${c.is_self ? '' : `<label class="ctr-auto switch"><span>Riavvia da solo se si ferma</span><input type="checkbox" data-ar="${n}" ${c.autorestart ? 'checked' : ''}><span class="track"></span></label>`}
+    <div class="ctr-act">${ctrMainActs(c)}<span class="grow"></span>${ctrMenuBtn(c)}</div>
   </article>`;
+}
+
+function ctrRow(c) {
+  const run = !isStopped(c);
+  return `<tr class="${ctrProblem(c) ? 'bad' : ''} ${run ? '' : 'stopped'}">
+    <td><div class="ctr-name">${esc(c.name)}</div><div class="ctr-img">${esc(c.image)}</div><div class="show-sm">${ctrStatus(c)}</div>${ctrTags(c) ? `<div class="tags">${ctrTags(c)}</div>` : ''}</td>
+    <td class="hide-sm">${ctrStatus(c)}</td>
+    <td class="num hide-sm">${run && c.cpu != null ? n1.format(c.cpu) + '%' : '-'}</td>
+    <td class="num hide-sm">${run && c.mem_used != null ? bytes(c.mem_used, 0) : '-'}</td>
+    <td class="hide-md muted">${ctrSince(c)}</td>
+    <td class="hide-md">${c.ports.map(ctrPortHTML).join(', ') || '<span class="muted">-</span>'}</td>
+    <td class="row-acts"><div>${ctrMainActs(c)}${ctrMenuBtn(c)}</div></td></tr>`;
+}
+
+function ctrGroupHead(k, items, showName = true) {
+  const run = items.filter((c) => !isStopped(c)), gs = items.filter((c) => isStopped(c) && !c.is_self).length;
+  const cpu = run.reduce((a, c) => a + (c.cpu || 0), 0), mem = run.reduce((a, c) => a + (c.mem_used || 0), 0);
+  const probs = items.filter(ctrProblem).length, open = !CT.collapsed.has(k);
+  return `<div class="group-head ctr-ghead">
+    <button type="button" class="grp-toggle" data-gtoggle="${esc(k)}" aria-expanded="${open}"><svg class="ic chev"><use href="#i-chev"/></svg><h2>${showName ? (k ? esc(k) : 'Altri container') : 'Container'}</h2></button>
+    <span class="sub">${run.length}/${items.length} in esecuzione${run.length ? ` · CPU ${n1.format(cpu)}% · RAM ${bytes(mem, 0)}` : ''}</span>
+    ${probs ? status('crit', probs === 1 ? '1 con problemi' : `${probs} con problemi`) : ''}${k ? updTag(k) : ''}
+    <div class="gact">${gs ? `<button class="btn sm" data-ga="start" data-g="${esc(k)}">Avvia i fermi (${gs})</button>` : ''}
+      <button type="button" class="icon-btn" aria-haspopup="menu" aria-expanded="false" data-gmenu="${esc(k)}" aria-label="Altre azioni per ${k ? esc(k) : 'gli altri container'}" title="Altre azioni"><svg class="ic"><use href="#i-dots"/></svg></button></div>
+  </div>`;
 }
 
 function renderContainers() {
   const all = CT.data, run = all.filter((c) => !isStopped(c)).length, stopped = all.length - run;
   $('#n-all').textContent = all.length; $('#n-run').textContent = run; $('#n-stop').textContent = stopped;
   $$('#ctr-filter button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.f === CT.filter)));
+  $$('#c-view button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === CT.view)));
   const q = CT.q.toLowerCase();
-  let list = all.filter((c) => (CT.filter === 'all' || (CT.filter === 'running') === !isStopped(c)) && (!q || `${c.name} ${c.image} ${c.project || ''}`.toLowerCase().includes(q)));
+  const list = all.filter((c) => (CT.filter === 'all' || (CT.filter === 'running') === !isStopped(c)) && (!q || `${c.name} ${c.image} ${c.project || ''}`.toLowerCase().includes(q)));
   const startable = all.filter((c) => isStopped(c) && !c.is_self);
   $('#c-startall').hidden = !startable.length; $('#c-startall').textContent = `Avvia tutti i fermi (${startable.length})`;
   const badge = all.length ? `${run}/${all.length}` : '';
   for (const el of [$('#nav-ctr')]) { el.textContent = badge; el.classList.toggle('bad', stopped > 0); }
   $('#tb-ctr').hidden = !stopped;
+  $('#upd-bar').innerHTML = UPD.data?.count || UPD.data?.running?.length ? updBar() : '';
   if (!list.length) {
     $('#c-list').innerHTML = `<div class="panel empty">${all.length ? 'Nessun container corrisponde ai filtri.' : 'Nessun container trovato su questo Docker.'}</div>`;
     return;
   }
-  $('#upd-bar').innerHTML = updBar();
   const groups = new Map();
   for (const c of list) { const k = c.project || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); }
   const keys = [...groups.keys()].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
-  const showHeads = keys.length > 1 || keys[0] !== '';
+  const showNames = keys.length > 1 || keys[0] !== '';
+  if (CT.view === 'list') {
+    $('#c-list').innerHTML = `<div class="panel flush ctr-table"><div class="tbl-wrap"><table>
+      <thead><tr><th>Container</th><th class="hide-sm">Stato</th><th class="num hide-sm">CPU</th><th class="num hide-sm">Memoria</th><th class="hide-md">Da</th><th class="hide-md">Porte</th><th><span class="sr">Azioni</span></th></tr></thead>
+      ${keys.map((k) => {
+        const items = groups.get(k), open = !CT.collapsed.has(k);
+        return `<tbody class="ctr-tb"><tr class="grp-row"><td colspan="7">${ctrGroupHead(k, items, showNames)}</td></tr>${open ? items.map(ctrRow).join('') : ''}</tbody>`;
+      }).join('')}</table></div></div>`;
+    return;
+  }
   $('#c-list').innerHTML = keys.map((k) => {
-    const items = groups.get(k), gs = items.filter((c) => isStopped(c) && !c.is_self).length, gr = items.filter((c) => !isStopped(c) && !c.is_self).length;
-    const head = showHeads ? `<div class="group-head"><h2>${k ? esc(k) : 'Altri container'}</h2><span class="sub">${items.length} container${k ? ', progetto Compose' : ''}</span>${k ? updTag(k) : ''}
-      <div class="gact">${k ? updButton(k) : ''}${k && gs ? `<button class="btn sm" data-ga="start" data-g="${esc(k)}">Avvia i fermi (${gs})</button><button class="btn sm danger" data-ga="remove" data-g="${esc(k)}">Rimuovi i fermi</button>` : ''}
-      ${k && gr ? `<button class="btn sm" data-ga="restart" data-g="${esc(k)}">Riavvia tutti</button><button class="btn sm danger" data-ga="stop" data-g="${esc(k)}">Ferma tutti</button>` : ''}</div></div>` : '';
-    return `<section class="ctr-group">${head}<div class="ctr-grid">${items.map(ctrCard).join('')}</div></section>`;
+    const items = groups.get(k), open = !CT.collapsed.has(k);
+    return `<section class="ctr-group${open ? '' : ' collapsed'}">${ctrGroupHead(k, items, showNames)}${open ? `<div class="ctr-grid">${items.map(ctrCard).join('')}</div>` : ''}</section>`;
   }).join('');
+}
+
+function ctrMenu(btn, name) {
+  const c = CT.data.find((x) => x.name === name);
+  if (!c) return;
+  const items = [{ label: 'Dettagli', act: 'details' }];
+  if (!c.is_self) {
+    items.push({ label: 'Riavvio automatico se si ferma', act: 'auto', checked: !!c.autorestart });
+    items.push({ sep: true });
+    if (!isStopped(c)) items.push({ label: 'Ferma', act: 'stop', danger: true });
+    else items.push({ label: 'Rimuovi da Docker', act: 'remove', danger: true });
+  }
+  openMenu(btn, items, (act) => {
+    if (act === 'details') openCtrDetails(name);
+    else if (act === 'auto') setAutoRestart(name, !c.autorestart).then(renderContainers);
+    else ctrAction(name, act);
+  });
+}
+
+function groupMenu(btn, k) {
+  const items = CT.data.filter((c) => (c.project || '') === k && !c.is_self);
+  const gs = items.filter(isStopped).length, gr = items.length - gs;
+  const menu = [];
+  if (k) {
+    menu.push({ label: 'Riavvia tutti', act: 'restart', disabled: !gr }, { label: `Avvia i fermi${gs ? ` (${gs})` : ''}`, act: 'start', disabled: !gs });
+    if (UPD.data?.projects?.[k]) menu.push({ label: 'Aggiornamenti del progetto…', act: 'updates' });
+    menu.push({ sep: true }, { label: 'Ferma tutti', act: 'stop', danger: true, disabled: !gr }, { label: 'Rimuovi i fermi', act: 'remove', danger: true, disabled: !gs });
+  }
+  menu.push({ sep: true }, { label: CT.collapsed.has(k) ? 'Espandi' : 'Comprimi', act: 'toggle' });
+  openMenu(btn, menu.filter((m, i, a) => !(m.sep && (i === 0 || a[i - 1].sep))), (act) => {
+    if (act === 'toggle') toggleGroup(k);
+    else if (act === 'updates') { location.hash = '#aggiornamenti'; }
+    else groupAction(k, act);
+  });
+}
+
+function toggleGroup(k) {
+  if (CT.collapsed.has(k)) CT.collapsed.delete(k); else CT.collapsed.add(k);
+  store.set('ccollapsed', [...CT.collapsed]);
+  renderContainers();
 }
 
 async function loadContainers(withStats = true) {
@@ -757,12 +858,12 @@ async function startAllStopped() {
   if (ok) await bulk('start', names, 'Avviati');
 }
 
-async function setAutoRestart(name, enabled, input) {
+async function setAutoRestart(name, enabled, input = null) {
   try {
     await api(`/api/containers/${encodeURIComponent(name)}/autorestart`, { method: 'PUT', body: { enabled } });
     const c = CT.data.find((x) => x.name === name); if (c) c.autorestart = enabled;
     toast(enabled ? `${name}: ripartirà da solo se si ferma (fino a 3 volte in 10 minuti)` : `${name}: riavvio automatico disattivato`);
-  } catch (e) { toast(e.message, true); input.checked = !enabled; }
+  } catch (e) { toast(e.message, true); if (input) input.checked = !enabled; }
 }
 
 async function openCtrDetails(name) {
@@ -809,8 +910,10 @@ async function loadUpdates() {
     UPD.data = await api('/api/updates');
     UPD.images = new Map(Object.values(UPD.data.projects).flatMap((p) => p.images.map((i) => [i.container, i])));
   } catch { UPD.data = null; UPD.images = new Map(); }
+  const n = UPD.data ? UPD.data.count : 0;
+  for (const el of [$('#nav-upd'), $('#more-upd')]) { el.textContent = n ? String(n) : ''; el.classList.toggle('bad', n > 0); }
   if (S.tab === 'container' && CT.loaded) renderContainers();
-  if (S.tab === 'sistema') renderApt();
+  if (S.tab === 'aggiornamenti') renderUpdatesPage();
 }
 
 const updRunning = (name) => (UPD.data?.running || []).find((j) => j.target === name);
@@ -828,12 +931,7 @@ function updTag(name) {
   if (p.last && p.last.ok === false) return ' <span class="tag warn">Ultimo aggiornamento non riuscito</span>';
   return '';
 }
-function updButton(name) {
-  const p = UPD.data?.projects?.[name];
-  if (!p || (!p.updatable && !p.last)) return '';
-  return `<button class="btn sm${p.status?.available ? ' primary' : ''}" data-upd="${esc(name)}" type="button">${updRunning(name) ? 'Vedi l\'aggiornamento' : 'Aggiorna…'}</button>`;
-}
-function updBar() {
+function updBar(onPage = false) {
   const d = UPD.data;
   if (!d || d.error) return '';
   const run = d.running.length, n = d.count, sc = d.scan;
@@ -842,7 +940,8 @@ function updBar() {
       : sc.ts ? status('good', 'Progetti aggiornati') : status('off', 'Aggiornamenti non ancora controllati');
   const when = sc.running ? 'Controllo in corso…' : sc.ts ? `Ultimo controllo ${ago(sc.ts)}` : '';
   return `<div class="panel upd-bar">${st}<span class="muted small">${when}${sc.error ? ` · ${esc(sc.error)}` : ''}</span>
-    <span class="grow"></span><button class="btn sm" type="button" data-upd-scan ${sc.running ? 'disabled' : ''}>Controlla ora</button></div>`;
+    <span class="grow"></span>${onPage ? `<button class="btn sm" type="button" data-upd-scan ${sc.running ? 'disabled' : ''}>Controlla ora</button>`
+      : '<a class="btn sm" href="#aggiornamenti">Apri Aggiornamenti</a>'}</div>`;
 }
 
 async function updScan(btn) {
@@ -858,73 +957,6 @@ function imgLine(i) {
     : i.pinned ? '<span class="muted">Fissata a una versione precisa</span>' : i.error ? `<span class="muted" title="${esc(i.error)}">Non verificabile</span>`
       : i.update === false ? status('good', 'Aggiornata') : '<span class="muted">Da controllare</span>';
   return `<div class="row-item"><span class="nm" title="${esc(i.ref)}">${esc(i.service || i.container)} <span class="sub">${esc(i.ref)}</span></span><span>${st}</span></div>`;
-}
-
-function updOpen(name) {
-  const p = UPD.data?.projects?.[name];
-  if (!p) return;
-  UPD.project = name; UPD.follow = true;
-  const g = p.status?.git;
-  $('#ud-title').textContent = `Aggiorna «${name}»`;
-  const code = !p.git ? 'Non è un repository git: si aggiornano solo le immagini'
-    : !g ? 'Da controllare' : g.error ? `Non verificabile: ${g.error}` : g.behind ? `Ramo ${g.branch}: ci sono commit nuovi` : `Ramo ${g.branch}: aggiornato`;
-  $('#ud-info').innerHTML = `<dt>Cartella</dt><dd>${esc(p.working_dir || '-')}</dd>
-    <dt>File</dt><dd>${p.config_files.map((f) => esc(f.split('/').pop())).join(', ') || '-'}</dd>
-    <dt>Codice</dt><dd>${g?.behind ? status('warn', code) : esc(code)}</dd>
-    <dt>Immagini</dt><dd><div class="rows">${p.images.map(imgLine).join('') || '<span class="muted">Da controllare</span>'}</div></dd>
-    ${p.last ? `<dt>Ultimo aggiornamento</dt><dd>${fmtTime(p.last.ended || p.last.started)}, ${p.last.ok ? status('good', 'riuscito') : status('crit', 'non riuscito')}</dd>` : ''}`;
-  $('#ud-git').checked = p.git && (g?.behind ?? true); $('#ud-git').disabled = !p.git;
-  $('#ud-images').checked = true; $('#ud-build').checked = true;
-  $('#ud-note').textContent = !p.updatable ? (p.why || 'Questo progetto non si può aggiornare dalla dashboard.')
-    : `Sul Raspberry, nella cartella del progetto: git pull (come ${p.owner}), docker compose pull, docker compose up -d --build. `
-      + (p.has_self ? 'Comprende questa dashboard: durante l\'aggiornamento si riavvia e la pagina resta irraggiungibile per qualche istante.' : '');
-  $('#ud-opts').hidden = !p.updatable; $('#ud-go').hidden = !p.updatable;
-  const run = updRunning(name);
-  UPD.job = run ? run.name : null;
-  $('#ud-log').hidden = !run; $('#ud-log').textContent = ''; $('#ud-status').innerHTML = '';
-  $('#ud-last').hidden = !p.last || !!run;
-  $('#ud-go').disabled = !!run;
-  $('#dlg-upd').showModal();
-  if (run) updFollow();
-}
-
-function updFollow() {
-  clearInterval(UPD.timer);
-  $('#ud-log').hidden = false; $('#ud-go').disabled = true; $('#ud-last').hidden = true;
-  UPD.timer = setInterval(updPoll, 1500); updPoll();
-}
-
-async function updPoll() {
-  if (!UPD.job) return;
-  const pre = $('#ud-log');
-  try {
-    const d = await api(`/api/updates/jobs/${encodeURIComponent(UPD.job)}`);
-    const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
-    pre.textContent = d.log || '…';
-    if (atEnd || UPD.follow) { pre.scrollTop = pre.scrollHeight; UPD.follow = false; }
-    if (d.running) { $('#ud-status').innerHTML = status('warn', 'Aggiornamento in corso…'); return; }
-    clearInterval(UPD.timer); UPD.timer = null;
-    $('#ud-status').innerHTML = d.ok ? status('good', 'Aggiornamento completato') : status('crit', 'Aggiornamento non riuscito: guarda il log qui sotto');
-    $('#ud-go').disabled = false;
-    loadUpdates(); loadContainers();
-  } catch (e) {
-    $('#ud-status').innerHTML = status('warn', 'La dashboard non risponde (forse si sta riavviando per l\'aggiornamento): riprovo…');
-  }
-}
-
-async function updStart() {
-  const name = UPD.project, body = { git: $('#ud-git').checked, images: $('#ud-images').checked, build: $('#ud-build').checked };
-  $('#ud-go').disabled = true;
-  try {
-    const r = await api(`/api/updates/projects/${encodeURIComponent(name)}`, { method: 'POST', body });
-    UPD.job = r.job; UPD.follow = true; updFollow(); loadUpdates();
-  } catch (e) { toast(e.message, true); $('#ud-go').disabled = false; }
-}
-
-async function updShowLast() {
-  const p = UPD.data?.projects?.[UPD.project];
-  if (!p?.last) return;
-  UPD.job = p.last.name; UPD.follow = true; $('#ud-log').hidden = false; $('#ud-last').hidden = true; updPoll();
 }
 
 function renderApt() {
@@ -973,18 +1005,20 @@ const PAUSE_OPTS = [[15, '15 minuti'], [60, '1 ora'], [240, '4 ore'], [1440, '24
 // menu della manutenzione: un <select> nativo, comodo anche sul telefono
 const pauseSelect = (attr, label) => `<select class="sm pause-sel" ${attr} aria-label="${esc(label)}"><option value="">Manutenzione…</option>${PAUSE_OPTS.map(([m, t]) => `<option value="${m}">${t}</option>`).join('')}</select>`;
 
-function chkCard(c) {
-  const o = c.opts || {}, live = chkActive(c);
+function chkCard(c, editing = false) {
+  const o = c.opts || {}, live = chkActive(c), id = `c:${c.id}`;
   const tags = [certTag(c), o.slow_ms ? `<span class="tag" title="Diventa «Lento» oltre questa soglia">Lento oltre ${n0.format(o.slow_ms)} ms</span>` : '',
     o.notify === false ? '<span class="tag" title="I suoi avvisi restano negli Eventi ma non vanno su Telegram né al webhook">Avvisi silenziati</span>' : '',
     o.public ? '<span class="tag">Nella pagina di stato</span>' : ''].join('');
-  return `<article class="panel chk${c.paused ? ' paused' : ''}">
+  const lay = ` lay-block${laySize('monitor', id) === 2 ? ' span2' : ''}${layHidden('monitor', id) ? ' lay-off' : ''}`;
+  return `<article class="panel chk${c.paused ? ' paused' : ''}${lay}" data-block="${id}" ${editing ? 'draggable="true"' : ''}>${editing ? layCtl('monitor', id) : ''}
     <div class="top"><div><button type="button" class="nm lnk" data-chk-open="${c.id}">${esc(c.name)}</button><div class="tg" title="${esc(c.target)}">${esc(c.target)}</div><div class="tg2">${KIND_LABEL[kindOf(c)]}, ogni ${everyText(c.interval)}</div></div>${chkStatus(c)}</div>
     <div class="vals"><div><b>${c.ok && live && c.ms != null ? n0.format(c.ms) + ' ms' : '-'}</b><span>Risposta</span></div>
       <div><b>${c.uptime24h == null ? '-' : n1.format(c.uptime24h) + '%'}</b><span>Raggiungibile, 24 ore</span></div>
       <div><b>${c.uptime7d == null ? '-' : n1.format(c.uptime7d) + '%'}</b><span>Raggiungibile, 7 giorni</span></div></div>
     ${c.paused ? `<div class="muted">Fino alle ${untilText(c.paused_until)}: niente controlli né avvisi</div>` : ''}
-    ${c.ok === false && c.err && !c.paused ? `<div class="muted">Ultimo errore: ${esc(c.err)}</div>` : ''}
+    ${c.ok === false && c.err && !c.paused ? `<button type="button" class="chk-err" data-chk-open="${c.id}" title="Errore completo e diagnosi">
+      <span>${esc(c.err)}</span><span class="link">Perché?</span></button>` : ''}
     ${stripHTML(c.history, o.slow_ms)}
     <div class="tags">${tags}</div>
     <div class="muted" style="font-size:12px">Ultimo controllo: ${c.last ? ago(c.last) : 'mai'}</div>
@@ -1008,6 +1042,7 @@ function chkGroupHead(name, list) {
 }
 
 function renderChecks() {
+  if (LAY.drag) return;                     // mentre si trascina una scheda non si ridisegna niente
   const l = CHK.data;
   const bad = l.filter(chkDown).length;
   for (const el of [$('#nav-mon'), $('#more-mon')]) { el.textContent = bad ? `${bad} giù` : ''; el.classList.toggle('bad', bad > 0); }
@@ -1039,15 +1074,21 @@ function renderChecks() {
     $('#chk-list').innerHTML = head + `<div class="panel empty">${CHK.filter === 'problems' && !q ? 'Nessun problema: tutto risponde.' : 'Nessun controllo corrisponde.'}</div>`;
     return;
   }
-  // per progetto (in ordine alfabetico, quelli senza progetto in fondo); dentro, prima i problemi
+  // per progetto, nell'ordine scelto in «Personalizza» (all'inizio alfabetico, quelli senza progetto in fondo)
+  const editing = LAY.editing === 'monitor', pf = layOf('monitor').options.problems_first !== false;
   const groups = new Map();
   for (const c of shown) { const g = chkGroup(c); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(c); }
-  const names = [...groups.keys()].sort((a, b) => (!a) - (!b) || a.localeCompare(b, 'it'));
+  const names = layOrder('monitor', [...groups.keys()].sort((a, b) => (!a) - (!b) || a.localeCompare(b, 'it')).map((g) => `g:${g}`)).map((x) => x.slice(2));
   const grouped = names.length > 1 || names[0] !== '';
-  // con i progetti: colonne affiancate (un progetto per colonna); senza: la solita griglia di schede
-  $('#chk-list').innerHTML = head + `<div class="${grouped ? 'chk-cols' : ''}">${names.map((g) => {
-    const list = groups.get(g).sort((a, b) => chkRank(a) - chkRank(b) || a.name.localeCompare(b.name, 'it'));
-    return `<section class="chk-group">${grouped ? chkGroupHead(g, list) : ''}<div class="grid ${grouped ? 'chk-stack' : 'g-cards'}">${list.map(chkCard).join('')}</div></section>`;
+  $('#chk-list').innerHTML = head + `<div class="grid lay-grid ${grouped ? 'lay3' : ''} chk-grid">${names.map((g) => {
+    const byName = groups.get(g).sort((a, b) => a.name.localeCompare(b.name, 'it'));
+    const ids = layOrder('monitor', byName.map((c) => `c:${c.id}`));
+    let list = ids.map((id) => byName.find((c) => `c:${c.id}` === id));
+    if (pf && !editing) list = list.sort((a, b) => chkRank(a) - chkRank(b));   // ordinamento stabile: i problemi salgono
+    const gid = `g:${g}`, big = !grouped || laySize('monitor', gid) === 2;
+    const cls = `chk-group lay-block${!grouped ? ' span-all' : big ? ' span2' : ''}${layHidden('monitor', gid) ? ' lay-off' : ''}`;
+    return `<section class="${cls}" data-block="${esc(gid)}" ${editing && grouped ? 'draggable="true"' : ''}>${editing && grouped ? layCtl('monitor', gid) : ''}
+      ${grouped ? chkGroupHead(g, list) : ''}<div class="grid ${!grouped ? 'g-cards' : big ? 'chk-stack two' : 'chk-stack'}">${list.map((c) => chkCard(c, editing)).join('')}</div></section>`;
   }).join('')}</div>`;
 }
 
@@ -1088,6 +1129,7 @@ function renderCheckDetail() {
   $('#cdt-pause').innerHTML = !c.enabled ? '<p class="muted" style="margin:0">Il controllo è spento: riattivalo dalla sua scheda.</p>'
     : c.paused ? `<span>${status('off', `Fino alle ${untilText(c.paused_until)}: niente controlli né avvisi`)}</span><button class="btn sm" type="button" data-cdt-pause="0">Riprendi ora</button>`
       : `<span class="muted">Durante un aggiornamento sospendi controlli e avvisi per</span>${PAUSE_OPTS.map(([m, t]) => `<button class="btn sm" type="button" data-cdt-pause="${m}">${t}</button>`).join('')}`;
+  $('#cdt-err').innerHTML = errBoxHTML(c);
   $('#cdt-vals').innerHTML = `<div><b>${c.ok && c.ms != null ? n0.format(c.ms) + ' ms' : '-'}</b><span>Ora</span></div>
     <div><b>${c.uptime24h == null ? '-' : n1.format(c.uptime24h) + '%'}</b><span>24 ore</span></div>
     <div><b>${c.uptime7d == null ? '-' : n1.format(c.uptime7d) + '%'}</b><span>7 giorni</span></div>
@@ -1117,7 +1159,55 @@ async function loadCheckDetail() {
     <span class="muted">${fmtTime(i.start)}, ${i.end ? 'durata ' + dur(i.end - i.start) : 'da ' + dur(now - i.start)}</span></div>`).join('')
     : '<div class="muted">Nessuna interruzione registrata.</div>';
 }
+// la risposta del servizio, leggibile: il JSON viene indentato
+function prettyBody(t) {
+  try { return JSON.stringify(JSON.parse(t), null, 2); } catch { return t; }
+}
+function detailHTML(d) {
+  if (!d) return '';
+  const rows = [];
+  if (d.status) rows.push(['Risposta', `HTTP ${d.status}${d.content_type ? `, ${d.content_type}` : ''}${d.server ? `, server ${d.server}` : ''}`]);
+  if (d.redirects) rows.push(['Indirizzo finale', `${d.url} (dopo ${d.redirects} reindirizzamenti)`]);
+  if (d.type && !d.status) rows.push(['Tipo di errore', `${d.type}${d.errno != null ? `, errno ${d.errno}` : ''}`]);
+  return (rows.length ? `<dl class="kv err-kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : '')
+    + (d.body ? `<details class="adv" open><summary>Cosa ha risposto il servizio</summary><pre class="err-body">${esc(prettyBody(d.body))}</pre></details>` : '');
+}
+function errBoxHTML(c) {
+  if (c.ok === false && c.err && !c.paused) {
+    return `<div class="err-box"><div class="err-title">${status(c.down ? 'crit' : 'warn', c.down ? 'Non raggiungibile' : 'Nessuna risposta')}
+      <span class="muted small">${c.last ? `ultimo controllo ${ago(c.last)}` : ''}</span></div>
+      <pre class="err-text">${esc(c.err)}</pre>
+      ${c.hint ? `<p class="err-hint"><b>Cosa può essere.</b> ${esc(c.hint)}</p>` : ''}${detailHTML(c.detail)}</div>`;
+  }
+  if (c.slow && chkActive(c)) {
+    return `<div class="err-box warn"><div class="err-title">${status('warn', 'Lento')}</div>
+      <p class="err-hint">Risponde in ${n0.format(c.ms || 0)} ms, oltre la soglia di ${n0.format(c.opts?.slow_ms || 0)} ms. Guarda il grafico qui sotto per capire da quando.</p></div>`;
+  }
+  return '';
+}
+
+function diagHTML(d) {
+  return `<div class="diag-sum ${d.ok ? 'ok' : 'bad'}">${d.ok ? status('good', 'Adesso funziona') : status('crit', 'Si ferma qui')}<p>${esc(d.summary)}</p></div>
+    <ol class="diag-steps">${d.steps.map((x) => `<li class="${x.ok ? 'ok' : 'bad'}">
+      <span class="diag-ic">${x.ok ? status('good', '') : status('crit', '')}</span>
+      <div><b>${esc(x.name)}</b>${x.ms != null ? ` <span class="muted small">${n0.format(x.ms)} ms</span>` : ''}<div class="diag-text">${esc(x.text)}</div>
+      ${!x.ok && x.hint && x.hint !== d.summary ? `<div class="muted small">${esc(x.hint)}</div>` : ''}
+      ${x.data?.body ? `<details class="adv"><summary>Risposta del servizio</summary><pre class="err-body">${esc(prettyBody(x.data.body))}</pre></details>` : ''}</div></li>`).join('')}</ol>
+    <p class="muted small" style="margin:6px 0 0">Diagnosi fatta dal Raspberry alle ${hhmm(d.ts, true)}.</p>`;
+}
+
+async function runDiagnosis() {
+  const b = $('#cdt-diag'), out = $('#cdt-diag-out');
+  b.disabled = true; b.textContent = 'Diagnosi in corso…';
+  out.innerHTML = '<p class="muted small" style="margin:0">Controllo nome, connessione, certificato e risposta…</p>';
+  try { out.innerHTML = diagHTML(await api(`/api/checks/${CHK.detailId}/diagnose`, { method: 'POST' })); }
+  catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  b.disabled = false; b.textContent = 'Rifai la diagnosi';
+}
+
 function openCheckDetail(id) {
+  $('#cdt-diag-out').innerHTML = '<p class="muted small" style="margin:0">Controlla passo per passo nome, connessione, certificato e risposta, per capire dove si ferma.</p>';
+  $('#cdt-diag').textContent = 'Fai la diagnosi';
   CHK.detailId = id; CHK.range = 24;
   for (const b of $$('#cdt-range button')) b.setAttribute('aria-pressed', String(+b.dataset.h === 24));
   renderCheckDetail(); $('#dlg-chk').showModal(); loadCheckDetail();
@@ -1838,6 +1928,32 @@ async function backupNow() {
   b.disabled = false; b.textContent = 'Fai un backup ora'; loadSchedule();
 }
 
+// ---- accesso: verifica in due passaggi con Telegram e dispositivi ricordati
+async function loadDevices() {
+  let d;
+  try { d = await api('/api/devices'); } catch (e) { $('#dev-body').innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+  const st = !d.env ? status('off', 'Spenta dal file .env (TWOFA=false)') : !d.telegram ? status('off', 'Non disponibile: Telegram non è configurato')
+    : d.active ? status('good', 'Verifica in due passaggi attiva') : status('warn', 'Verifica in due passaggi spenta');
+  const row = (x) => `<div class="row-line"><div class="top"><span>${esc(x.name)}${x.current ? ' <span class="tag">questo dispositivo</span>' : ''}</span>
+      <button class="btn sm danger" type="button" data-dev="${esc(x.id)}" data-n="${esc(x.name)}" data-cur="${x.current ? 1 : ''}">Revoca</button></div>
+      <div class="muted small">IP ${esc(x.ip || '-')} · ultimo accesso ${ago(x.last_seen)} · ricordato fino al ${fmtTime(x.expires)}</div></div>`;
+  $('#dev-body').innerHTML = `<p style="margin:0 0 6px">${st}</p>
+    <p class="muted small" style="margin:0 0 10px">La prima volta che entri da un dispositivo nuovo, dopo la password arriva un codice sul Telegram della dashboard. Poi quel dispositivo resta ricordato per ${d.days} giorni (si cambia con TWOFA_REMEMBER_DAYS nel .env). Revocandolo esce subito.</p>
+    ${d.available ? `<label class="switch"><input type="checkbox" id="dev-twofa" ${d.setting ? 'checked' : ''}><span class="track"></span><span>Chiedi il codice ai dispositivi nuovi</span></label>` : ''}
+    <h3 class="sub-h">Dispositivi ricordati (${d.devices.length})</h3>
+    ${d.devices.length ? `<div class="rows">${d.devices.map(row).join('')}</div>` : '<p class="muted small" style="margin:0">Nessuno, per ora.</p>'}`;
+}
+
+async function revokeDevice(b) {
+  const cur = !!b.dataset.cur;
+  const ok = await confirmDialog({ title: `Revocare «${b.dataset.n}»?`, text: cur ? 'È il dispositivo che stai usando: uscirai subito, e al prossimo accesso servirà di nuovo il codice Telegram.'
+    : 'Esce subito dalla dashboard; al prossimo accesso servirà di nuovo il codice Telegram.', danger: true, okLabel: 'Revoca' });
+  if (!ok) return;
+  try { await api(`/api/devices/${encodeURIComponent(b.dataset.dev)}`, { method: 'DELETE' }); } catch (e) { toast(e.message, true); return; }
+  if (cur) { location.href = '/login'; return; }
+  toast('Dispositivo revocato'); loadDevices();
+}
+
 // ------------------------------------------------------------------ eventi
 let evLevel = '';
 async function loadEvents() {
@@ -1867,6 +1983,329 @@ async function clearEvents() {
     toast(r.deleted === 1 ? 'Cancellato 1 evento' : `Cancellati ${r.deleted} eventi`);
   } catch (e) { toast(e.message, true); }
   loadEvents().catch(() => {});
+}
+
+// ------------------------------------------------------------------ menu «⋯» (azioni meno usate)
+// items: [{ label, act, danger, checked, disabled, sep }]; onPick(act) quando ne scegli una
+const MENU = { onPick: null, btn: null };
+function openMenu(btn, items, onPick) {
+  const m = $('#menu');
+  if (!m.hidden && MENU.btn === btn) { closeMenu(); return; }
+  MENU.onPick = onPick; MENU.btn = btn;
+  m.innerHTML = items.map((it, i) => (it.sep ? '<div class="menu-sep" role="separator"></div>'
+    : `<button type="button" role="menuitem${it.checked !== undefined ? 'checkbox' : ''}" ${it.checked !== undefined ? `aria-checked="${it.checked}"` : ''}
+        class="menu-it${it.danger ? ' danger' : ''}" data-i="${i}" ${it.disabled ? 'disabled' : ''}>${it.checked !== undefined ? `<span class="menu-check">${it.checked ? '✓' : ''}</span>` : ''}${esc(it.label)}</button>`)).join('');
+  m.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+  const r = btn.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
+  const left = Math.min(Math.max(8, r.right - mw), window.innerWidth - mw - 8);
+  const top = r.bottom + mh + 8 > window.innerHeight && r.top - mh - 6 > 0 ? r.top - mh - 6 : r.bottom + 6;
+  m.style.left = `${left + window.scrollX}px`; m.style.top = `${top + window.scrollY}px`;
+  m.$items = items;
+  m.querySelector('button:not([disabled])')?.focus();
+}
+function closeMenu() {
+  const m = $('#menu');
+  if (m.hidden) return;
+  m.hidden = true;
+  MENU.btn?.setAttribute('aria-expanded', 'false');
+  MENU.btn?.focus?.({ preventScroll: true });
+  MENU.btn = null;
+}
+
+// ------------------------------------------------------------------ personalizzazione delle pagine
+// Ogni scheda ha un data-block: ordine, grandezza (1 = normale, 2 = larga) e schede nascoste sono salvati sul Raspberry,
+// uguali su ogni dispositivo. Sul telefono c'è una colonna sola: lì conta solo l'ordine.
+const LAY = { data: {}, editing: null, saveT: null, drag: null };
+const LAY_DEFAULT_SIZE = { panoramica: { cores: 2, 'live-cpu': 2 }, storico: { episodes: 2 }, monitor: {} };
+const LAY_FIXED = new Set(['tiles']);
+const LAY_INFO = {
+  panoramica: 'Trascina le schede (o usa le frecce) per cambiare l\'ordine, scegli 1x1 o 2x1 e nascondi quelle che non ti servono.',
+  storico: 'Trascina i grafici (o usa le frecce), allarga a 2x1 quelli che vuoi vedere meglio, nascondi quelli che non ti servono.',
+  monitor: 'Sposta progetti e controlli (trascinali o usa le frecce), allargali a 2x1, nascondi quelli che non ti servono.',
+};
+
+async function loadLayout() { try { LAY.data = await api('/api/layout'); } catch { LAY.data = {}; } }
+const layOf = (page) => ({ order: [], size: {}, hidden: [], options: {}, ...(LAY.data[page] || {}) });
+const laySize = (page, id) => layOf(page).size[id] ?? LAY_DEFAULT_SIZE[page]?.[id] ?? 1;
+const layHidden = (page, id) => layOf(page).hidden.includes(id);
+function layOrder(page, ids) {
+  const pos = new Map(layOf(page).order.map((id, i) => [id, i]));
+  return [...ids.filter((id) => pos.has(id)).sort((a, b) => pos.get(a) - pos.get(b)), ...ids.filter((id) => !pos.has(id))];
+}
+
+function layCtl(page, id, canSize = true) {
+  const big = laySize(page, id) === 2, hid = layHidden(page, id);
+  return `<div class="lay-ctl" data-lay-page="${page}" data-lay-id="${esc(id)}">
+    <span class="lay-grip" title="Trascina per spostare" aria-hidden="true"><svg class="ic"><use href="#i-grip"/></svg></span>
+    <button type="button" class="icon-btn" data-lay="up" aria-label="Sposta prima" title="Sposta prima">↑</button>
+    <button type="button" class="icon-btn" data-lay="down" aria-label="Sposta dopo" title="Sposta dopo">↓</button>
+    ${canSize ? `<button type="button" class="btn sm" data-lay="size" aria-label="Grandezza: ${big ? 'larga' : 'normale'}" title="Grandezza della scheda">${big ? '2x1' : '1x1'}</button>` : ''}
+    <button type="button" class="btn sm" data-lay="hide">${hid ? 'Mostra' : 'Nascondi'}</button></div>`;
+}
+
+// pagine con le schede scritte nell'HTML (panoramica, storico)
+function applyLayout(page) {
+  const root = $(`[data-lay-root="${page}"]`);
+  if (!root) return;
+  const editing = LAY.editing === page;
+  const blocks = new Map([...root.children].filter((el) => el.dataset.block).map((el) => [el.dataset.block, el]));
+  for (const id of layOrder(page, [...blocks.keys()])) {
+    const el = blocks.get(id);
+    root.append(el);
+    el.classList.toggle('span2', laySize(page, id) === 2 && !LAY_FIXED.has(id));
+    el.classList.toggle('lay-off', layHidden(page, id));
+    el.querySelector(':scope > .lay-ctl')?.remove();
+    el.draggable = editing;
+    if (editing) el.insertAdjacentHTML('afterbegin', layCtl(page, id, !LAY_FIXED.has(id)));
+  }
+}
+
+function layRefresh(page) { if (page === 'monitor') renderChecks(); else applyLayout(page); }
+
+function layEdit(page, on) {
+  LAY.editing = on ? page : null;
+  document.body.classList.toggle('lay-editing', !!on);
+  for (const b of $$('[data-lay-bar]')) { b.hidden = !(on && b.dataset.layBar === page); if (b.hidden) b.innerHTML = ''; }
+  $$('[data-lay-edit]').forEach((b) => b.setAttribute('aria-pressed', String(!!on && b.dataset.layEdit === page)));
+  if (on) {
+    const pf = layOf('monitor').options.problems_first !== false;
+    $(`[data-lay-bar="${page}"]`).innerHTML = `<span>${LAY_INFO[page]}</span>
+      ${page === 'monitor' ? `<label class="switch"><input type="checkbox" data-lay-opt="problems_first" ${pf ? 'checked' : ''}><span class="track"></span><span>Fuori da qui, problemi sempre in cima</span></label>` : ''}
+      <span class="grow"></span><button class="btn sm" type="button" data-lay-reset="${page}">Ripristina</button><button class="btn sm primary" type="button" data-lay-done>Fine</button>`;
+  }
+  layRefresh(page);
+}
+
+function layMutate(page, fn) {
+  const L = layOf(page);
+  fn(L);
+  LAY.data[page] = L;
+  clearTimeout(LAY.saveT);
+  LAY.saveT = setTimeout(() => api('/api/layout', { method: 'PUT', body: { page, ...L } }).catch((e) => toast(e.message, true)), 400);
+}
+function layCapture(page) {
+  const root = page === 'monitor' ? $('#chk-list') : $(`[data-lay-root="${page}"]`);
+  return [...root.querySelectorAll('[data-block]')].map((el) => el.dataset.block);
+}
+
+function bindLayout() {
+  document.addEventListener('click', async (e) => {
+    const ed = e.target.closest('[data-lay-edit]');
+    if (ed) { layEdit(ed.dataset.layEdit, LAY.editing !== ed.dataset.layEdit); return; }
+    if (e.target.closest('[data-lay-done]')) { layEdit(LAY.editing, false); toast('Disposizione salvata'); return; }
+    const rs = e.target.closest('[data-lay-reset]');
+    if (rs) {
+      const page = rs.dataset.layReset;
+      const ok = await confirmDialog({ title: 'Ripristinare la disposizione?', text: 'Ordine, grandezze e schede nascoste tornano come all\'inizio, su tutti i dispositivi.', okLabel: 'Ripristina' });
+      if (!ok) return;
+      try { LAY.data = await api(`/api/layout/${page}`, { method: 'DELETE' }); } catch (err) { toast(err.message, true); }
+      layEdit(page, true);
+      return;
+    }
+    const b = e.target.closest('[data-lay]');
+    if (!b) return;
+    const ctl = b.closest('.lay-ctl'), page = ctl.dataset.layPage, id = ctl.dataset.layId, block = ctl.closest('[data-block]');
+    const act = b.dataset.lay;
+    if (act === 'up' || act === 'down') {
+      const sib = [...block.parentElement.children].filter((el) => el.dataset.block);
+      const t = sib[sib.indexOf(block) + (act === 'up' ? -1 : 1)];
+      if (!t) return;
+      if (act === 'up') t.before(block); else t.after(block);
+      layMutate(page, (L) => { L.order = layCapture(page); });
+    } else if (act === 'size') {
+      layMutate(page, (L) => { L.size = { ...L.size, [id]: laySize(page, id) === 2 ? 1 : 2 }; });
+    } else if (act === 'hide') {
+      layMutate(page, (L) => { L.hidden = L.hidden.includes(id) ? L.hidden.filter((x) => x !== id) : [...L.hidden, id]; });
+    }
+    layRefresh(page);
+    $(`.lay-ctl[data-lay-id="${CSS.escape(id)}"] [data-lay="${act}"]`)?.focus();
+  });
+  document.addEventListener('change', (e) => {
+    const o = e.target.closest('[data-lay-opt]');
+    if (o) { layMutate('monitor', (L) => { L.options = { ...L.options, [o.dataset.layOpt]: o.checked }; }); }
+  });
+  // trascinamento (mouse): solo tra schede dello stesso contenitore
+  document.addEventListener('dragstart', (e) => {
+    if (!LAY.editing) return;
+    const b = e.target.closest?.('[data-block]');
+    if (!b || !b.draggable) return;
+    LAY.drag = b; b.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', b.dataset.block);
+  });
+  document.addEventListener('dragover', (e) => {
+    const d = LAY.drag;
+    if (!d) return;
+    const t = e.target.closest?.('[data-block]');
+    if (!t || t === d || t.parentElement !== d.parentElement) return;
+    e.preventDefault();
+    const r = t.getBoundingClientRect();
+    const after = e.clientY > r.top + r.height * 0.6 || (e.clientY > r.top + r.height * 0.4 && e.clientX > r.left + r.width / 2);
+    if (after) { if (t.nextElementSibling !== d) t.after(d); } else if (t.previousElementSibling !== d) t.before(d);
+  });
+  document.addEventListener('drop', (e) => { if (LAY.drag) e.preventDefault(); });
+  document.addEventListener('dragend', () => {
+    const d = LAY.drag;
+    if (!d) return;
+    d.classList.remove('dragging'); LAY.drag = null;
+    const page = LAY.editing;
+    layMutate(page, (L) => { L.order = layCapture(page); });
+    layRefresh(page);
+  });
+}
+
+// ------------------------------------------------------------------ storico: grafico grande con misure sovrapposte
+const METRICS = [
+  { k: 'cpu', label: 'CPU', unit: 'pct', color: C.s1 }, { k: 'mem', label: 'RAM', unit: 'pct', color: C.s3 },
+  { k: 'swap', label: 'Swap', unit: 'pct', color: C.s4 }, { k: 'disk', label: 'Disco usato', unit: 'pct', color: '#a3a29a' },
+  { k: 'temp', label: 'Temperatura', unit: 'temp', color: C.s2 }, { k: 'fan_rpm', label: 'Ventola', unit: 'rpm', color: '#4fb3c8' },
+  { k: 'net_rx', label: 'Rete in ingresso', unit: 'rate', color: '#8b7cf6' }, { k: 'net_tx', label: 'Rete in uscita', unit: 'rate', color: '#d0609b' },
+  { k: 'disk_r', label: 'Lettura disco', unit: 'rate', color: '#6fd0ab' }, { k: 'disk_w', label: 'Scrittura disco', unit: 'rate', color: '#f08a5d' },
+  { k: 'load1', label: 'Carico', unit: 'num', color: C.s7 }, { k: 'freq', label: 'Frequenza', unit: 'mhz', color: '#c9b458' },
+];
+const UNIT_NAME = { pct: '%', temp: '°C', rpm: 'giri/min', rate: 'byte/s', num: 'carico', mhz: 'MHz' };
+const BIG = { sel: [], chart: null };
+
+function openBig(id) {
+  const h = HIST.find((x) => x.id === id);
+  if (!h) return;
+  BIG.sel = h.series.map((s) => s.k);
+  $('#big-title').textContent = h.title;
+  renderBigChips();
+  $('#dlg-big').showModal();
+  drawBig();
+}
+function renderBigChips() {
+  $$('#big-range button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.r === histRange)));
+  $('#big-chips').innerHTML = '<span class="muted small">Sovrapponi:</span>' + METRICS.map((m) => `<button type="button" class="chip big-chip" data-mk="${m.k}" aria-pressed="${BIG.sel.includes(m.k)}"><i style="background:${m.color}"></i>${m.label}</button>`).join('');
+}
+function drawBig() {
+  if (!histData) return;
+  const s = histData.series, now = Date.now() / 1000;
+  const sel = METRICS.filter((m) => BIG.sel.includes(m.k));
+  const units = [...new Set(sel.map((m) => m.unit))];
+  const scales = { x: { type: 'linear', min: now - RANGE_S[histRange], max: now, grid: { display: false }, border: { color: C.axis },
+    ticks: { color: C.muted, maxTicksLimit: isPhone() ? 4 : 9, maxRotation: 0, callback: (v) => xFmtRange(v) } } };
+  // una scala per unità: le prime due si vedono (sinistra e destra), le altre restano invisibili ma corrette
+  units.forEach((u, i) => {
+    scales['y_' + u] = { position: i % 2 ? 'right' : 'left', display: i < 2, beginAtZero: u !== 'temp', suggestedMax: u === 'pct' ? 100 : undefined,
+      grid: { color: C.grid, drawOnChartArea: i === 0 }, border: { display: false }, ticks: { color: C.muted, maxTicksLimit: 6, callback: (v) => FMT[u](v) } };
+  });
+  const datasets = sel.map((m) => ({ ...dataset({ label: m.label, color: m.color }), yAxisID: 'y_' + m.unit, $unit: m.unit,
+    data: withGaps(s.t, s[m.k] || [], histData.bucket) }));
+  if (BIG.chart) BIG.chart.destroy();
+  BIG.chart = new Chart($('#big-canvas'), {
+    type: 'line', plugins: [crosshair, bands], data: { datasets },
+    options: { animation: false, responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, scales,
+      plugins: { legend: { display: false }, tooltip: { backgroundColor: '#222221', borderColor: 'rgba(255,255,255,.12)', borderWidth: 1, padding: 10, boxPadding: 4,
+        titleColor: C.muted, bodyColor: '#f0efec', usePointStyle: true,
+        callbacks: { title: (it) => (it.length ? fmtTime(it[0].parsed.x, true) : ''), label: (c) => ` ${c.dataset.label}: ${FMT[c.dataset.$unit](c.parsed.y, true)}`,
+          labelColor: (c) => ({ borderColor: c.dataset.borderColor, backgroundColor: c.dataset.borderColor, borderRadius: 5 }) } } } },
+  });
+  BIG.chart.$bands = EP.data.filter((e) => BIG.sel.includes(e.kind)).map((e) => ({ from: e.start, to: e.end ?? now }));
+  BIG.chart.update('none');
+  $('#big-note').textContent = !sel.length ? 'Scegli almeno una misura qui sopra.'
+    : units.length > 2 ? `Scale a sinistra e a destra: ${units.slice(0, 2).map((u) => UNIT_NAME[u]).join(' e ')}. Le altre misure hanno una scala propria non disegnata: passa sopra al grafico per leggere i valori veri.`
+      : 'Passa sopra al grafico per leggere i valori. Le fasce arancioni sono gli episodi di carico.';
+}
+
+// ------------------------------------------------------------------ pagina Aggiornamenti: azioni precise e il loro log
+const UPP = { job: null, timer: null, filter: '', follow: true, wasRunning: false };
+const ACT_SHORT = { fetch: 'Novità', pull: 'git pull', images: 'Scarica immagini', build: 'Ricostruisci', up: 'Applica e riavvia', restart: 'Riavvia', full: 'Aggiorna tutto' };
+const ACT_HELP = {
+  fetch: 'Scarica le informazioni dal repository e mostra i commit in arrivo, senza cambiare niente.',
+  pull: 'Porta il codice all\'ultima versione (git pull). I container non cambiano finché non applichi.',
+  images: 'Scarica le versioni nuove delle immagini (docker compose pull). I container non cambiano finché non applichi.',
+  build: 'Ricostruisce le immagini del progetto dal codice (docker compose build --pull).',
+  up: 'Ricrea i container che hanno immagini o configurazione nuove (docker compose up -d).',
+  restart: 'Riavvia tutti i container del progetto così come sono (docker compose restart).',
+  full: 'git pull, poi docker compose pull, poi docker compose up -d --build.',
+};
+
+function renderUpdatesPage() {
+  const d = UPD.data;
+  $('#up-bar').innerHTML = updBar(true);
+  if (!d) { $('#up-projects').innerHTML = '<div class="panel empty">Per gli aggiornamenti serve Docker (DOCKER_ENABLED=true).</div>'; renderApt(); return; }
+  if (d.error) { $('#up-projects').innerHTML = `<div class="panel empty">${esc(d.error)}</div>`; renderApt(); return; }
+  const projs = Object.values(d.projects).filter((p) => p.name)
+    .sort((a, b) => (b.status?.available ? 1 : 0) - (a.status?.available ? 1 : 0) || a.name.localeCompare(b.name, 'it'));
+  const loose = d.projects[''];
+  $('#up-projects').innerHTML = (projs.map(upCard).join('') || '<div class="panel empty">Nessun progetto Docker Compose trovato.</div>')
+    + (loose ? `<p class="muted small up-loose">Container senza Docker Compose (${loose.containers.map(esc).join(', ')}): ${loose.images.filter((i) => i.update).length ? 'ci sono immagini nuove, ma ' : ''}si aggiornano solo a mano.</p>` : '');
+  const sel = $('#up-filter'), cur = UPP.filter;
+  sel.innerHTML = '<option value="">Tutti i progetti</option>' + projs.map((p) => `<option value="${esc(p.name)}" ${p.name === cur ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  renderJobs();
+  renderApt();
+}
+
+function upCard(p) {
+  const run = updRunning(p.name), st = p.status || {}, g = st.git;
+  const code = !p.git ? 'non è un repository git' : !g ? 'da controllare' : g.error ? `non verificabile (${g.error})` : g.behind ? `ramo ${g.branch}, ci sono commit nuovi` : `ramo ${g.branch}, aggiornato`;
+  const newImgs = p.images.filter((i) => i.update).length;
+  const acts = Object.keys(d_actions()).filter((a) => p.git || !['fetch', 'pull'].includes(a));
+  const head = run ? status('warn', `${ACT_SHORT[run.action] || 'Azione'} in corso…`) : st.available ? status('warn', 'Aggiornamento disponibile') : g || p.images.length ? status('good', 'Aggiornato') : status('off', 'Da controllare');
+  return `<article class="panel up-card${st.available ? ' has-upd' : ''}" id="up-${esc(p.name)}">
+    <div class="up-top"><div class="up-name"><h2>${esc(p.name)}</h2><div class="muted small" title="${esc(p.config_files.join(', '))}">${esc(p.working_dir)}</div></div>${head}</div>
+    <dl class="up-facts"><dt>Codice</dt><dd>${g?.behind ? status('warn', code) : esc(code)}</dd>
+      <dt>Immagini</dt><dd>${newImgs ? status('warn', newImgs === 1 ? '1 immagine nuova' : `${newImgs} immagini nuove`) : p.images.length ? 'nessuna novità' : '-'}
+        ${p.images.length ? `<details class="adv inline"><summary>dettagli</summary><div class="rows">${p.images.map(imgLine).join('')}</div></details>` : ''}</dd>
+      ${p.last ? `<dt>Ultima azione</dt><dd><button type="button" class="linkbtn" data-job="${esc(p.last.name)}">${esc(ACT_SHORT[p.last.action] || p.last.action)}, ${fmtTime(p.last.ended || p.last.started)}</button> ${p.last.ok ? status('good', 'riuscita') : status('crit', 'fallita')}</dd>` : ''}</dl>
+    ${p.updatable ? `<div class="up-acts">${acts.map((a) => `<button type="button" class="btn sm${a === 'full' && st.available ? ' primary' : ''}" data-up-act="${a}" data-up-p="${esc(p.name)}" ${run ? 'disabled' : ''} title="${esc(ACT_HELP[a])}">${ACT_SHORT[a]}</button>`).join('')}</div>`
+      : `<p class="muted small" style="margin:8px 0 0">${esc(p.why || '')}</p>`}
+    ${p.has_self ? '<p class="muted small" style="margin:8px 0 0">Comprende questa dashboard: «Applica e riavvia», «Riavvia» e «Aggiorna tutto» la riavviano; la pagina torna da sola dopo qualche istante.</p>' : ''}
+  </article>`;
+}
+const d_actions = () => UPD.data?.actions || ACT_SHORT;
+
+function renderJobs() {
+  const jobs = (UPD.data?.jobs || []).filter((j) => !UPP.filter || j.project === UPP.filter);
+  $('#up-jobs').innerHTML = jobs.length ? jobs.slice(0, 60).map((j) => `<button type="button" class="up-job${j.name === UPP.job ? ' on' : ''}" data-job="${esc(j.name)}">
+      <span class="up-job-st">${j.ended == null ? status('warn', 'In corso') : j.ok ? status('good', 'Riuscita') : status('crit', 'Fallita')}</span>
+      <span class="up-job-main"><b>${esc(ACT_SHORT[j.action] || j.action)}</b> <span class="muted">· ${esc(j.project)}</span></span>
+      <span class="muted small">${fmtTime(j.started)}${j.ended ? `, ${dur(j.ended - j.started)}` : ''}</span></button>`).join('')
+    : '<p class="muted" style="margin:0">Nessuna azione ancora. Quelle che lanci compaiono qui, con il loro log.</p>';
+}
+
+async function showJob(name) {
+  UPP.job = name; UPP.follow = true; UPP.wasRunning = false;
+  $('#up-logbox').hidden = false; $('#up-log').textContent = 'Caricamento…';
+  renderJobs();
+  clearInterval(UPP.timer); UPP.timer = setInterval(pollJob, 1500);
+  await pollJob();
+  if (isPhone()) $('#up-logbox').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function pollJob() {
+  if (!UPP.job || S.tab !== 'aggiornamenti') { clearInterval(UPP.timer); UPP.timer = null; return; }
+  const pre = $('#up-log');
+  try {
+    const d = await api(`/api/updates/jobs/${encodeURIComponent(UPP.job)}`);
+    $('#up-log-title').textContent = `${ACT_SHORT[d.action] || d.action || 'Azione'} · ${d.project}`;
+    $('#up-log-st').innerHTML = d.running ? status('warn', 'In corso…') : d.ok ? status('good', 'Riuscita') : status('crit', `Fallita${d.exit_code != null ? ` (codice ${d.exit_code})` : ''}`);
+    const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+    pre.textContent = d.log || '…';
+    if (atEnd || UPP.follow) { pre.scrollTop = pre.scrollHeight; UPP.follow = false; }
+    if (!d.running) {
+      clearInterval(UPP.timer); UPP.timer = null;
+      if (UPP.wasRunning) { toast(d.ok ? 'Azione riuscita' : 'Azione fallita: guarda il log', !d.ok); loadUpdates(); }
+    }
+    UPP.wasRunning = d.running;
+  } catch {
+    $('#up-log-st').innerHTML = status('warn', 'La dashboard non risponde (forse si sta riavviando): riprovo…');
+  }
+}
+
+async function runAction(name, action) {
+  const p = UPD.data?.projects?.[name];
+  if (['up', 'restart', 'full'].includes(action)) {
+    const ok = await confirmDialog({ title: `${ACT_SHORT[action]}: «${name}»?`, text: ACT_HELP[action] + (p?.has_self ? ' La dashboard si riavvierà.' : ' I container del progetto si riavviano: per qualche istante non rispondono.'), okLabel: ACT_SHORT[action] });
+    if (!ok) return;
+  }
+  try {
+    const r = await api(`/api/updates/projects/${encodeURIComponent(name)}`, { method: 'POST', body: { action } });
+    await loadUpdates();
+    showJob(r.job);
+  } catch (e) { toast(e.message, true); }
 }
 
 // ------------------------------------------------------------------ collegamenti agli elementi
@@ -1911,11 +2350,15 @@ function bind() {
   $('#c-q').oninput = (e) => { CT.q = e.target.value; renderContainers(); };
   $('#c-startall').onclick = startAllStopped;
   $('#c-list').onclick = (e) => {
-    const b = e.target.closest('[data-ca]'), g = e.target.closest('[data-ga]');
+    const b = e.target.closest('[data-ca]'), g = e.target.closest('[data-ga]'), cm = e.target.closest('[data-cmenu]');
+    const gm = e.target.closest('[data-gmenu]'), gt = e.target.closest('[data-gtoggle]');
     if (b) { const a = b.dataset.ca; a === 'logs' ? openLogs(b.dataset.n) : a === 'details' ? openCtrDetails(b.dataset.n) : ctrAction(b.dataset.n, a); }
     else if (g) groupAction(g.dataset.g, g.dataset.ga);
+    else if (cm) ctrMenu(cm, cm.dataset.cmenu);
+    else if (gm) groupMenu(gm, gm.dataset.gmenu);
+    else if (gt) toggleGroup(gt.dataset.gtoggle);
   };
-  $('#c-list').onchange = (e) => { const i = e.target.closest('[data-ar]'); if (i) setAutoRestart(i.dataset.ar, i.checked, i); };
+  $$('#c-view button').forEach((b) => (b.onclick = () => { CT.view = b.dataset.v; store.set('cview', CT.view); renderContainers(); }));
   $('#cd-close').onclick = () => $('#dlg-ctr').close();
   for (const id of ['ov-ctr', 'k-ctr']) $('#' + id).onclick = (e) => { const b = e.target.closest('[data-ov-start]'); if (b) ctrAction(b.dataset.ovStart, 'start'); };
   $('#lg-refresh').onclick = loadLogs; $('#lg-tail').onchange = loadLogs; $('#lg-live').onchange = setLogLive;
@@ -1937,6 +2380,7 @@ function bind() {
     renderCheckDetail(); loadCheckDetail();
   };
   $('#cdt-edit').onclick = () => { const c = CHK.data.find((x) => x.id === CHK.detailId); if (c) openCheckForm(null, c); };
+  $('#cdt-diag').onclick = runDiagnosis;
   $('#cdt-dup').onclick = () => { const c = CHK.data.find((x) => x.id === CHK.detailId); if (c) { $('#dlg-chk').close(); openCheckForm(null, c, true); } };
   $('#cdt-pause').onclick = (e) => { const b = e.target.closest('[data-cdt-pause]'); if (b && CHK.detailId != null) pauseChecks([CHK.detailId], +b.dataset.cdtPause); };
   $$('#chk-filter button').forEach((b) => (b.onclick = () => { CHK.filter = b.dataset.f; store.set('chkfilter', CHK.filter); renderChecks(); }));
@@ -1977,14 +2421,53 @@ function bind() {
 
   // aggiornamenti dei progetti e di sistema
   document.addEventListener('click', (e) => { const b = e.target.closest('[data-upd-scan]'); if (b) updScan(b); });
-  $('#c-list').addEventListener('click', (e) => { const b = e.target.closest('[data-upd]'); if (b) updOpen(b.dataset.upd); });
-  $('#ud-go').onclick = updStart; $('#ud-last').onclick = updShowLast;
-  $('#ud-close').onclick = () => $('#dlg-upd').close();
-  $('#dlg-upd').addEventListener('close', () => { clearInterval(UPD.timer); UPD.timer = null; UPD.job = null; });
+  // pagina Aggiornamenti
+  $('#up-projects').addEventListener('click', (e) => { const b = e.target.closest('[data-up-act]'); if (b) runAction(b.dataset.upP, b.dataset.upAct); });
+  $('#tab-aggiornamenti').addEventListener('click', (e) => { const j = e.target.closest('[data-job]'); if (j) showJob(j.dataset.job); });
+  $('#up-filter').onchange = (e) => { UPP.filter = e.target.value; renderJobs(); };
+  // grafico grande dello storico
+  $('#hist-grid').addEventListener('click', (e) => { const b = e.target.closest('[data-big]'); if (b) openBig(b.dataset.big); });
+  $('#big-chips').onclick = (e) => {
+    const c = e.target.closest('[data-mk]'); if (!c) return;
+    BIG.sel = BIG.sel.includes(c.dataset.mk) ? BIG.sel.filter((k) => k !== c.dataset.mk) : [...BIG.sel, c.dataset.mk];
+    renderBigChips(); drawBig();
+  };
+  $('#big-range').onclick = (e) => {
+    const b = e.target.closest('[data-r]'); if (!b) return;
+    $(`#range [data-r="${b.dataset.r}"]`).click(); renderBigChips();
+  };
+  $('#big-close').onclick = () => $('#dlg-big').close();
+  $('#big-full').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : $('#dlg-big').requestFullscreen?.().catch(() => {}));
+  $('#dlg-big').addEventListener('close', () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); BIG.chart?.destroy(); BIG.chart = null; });
+  // menu «⋯»
+  $('#menu').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-i]'); if (!b) return;
+    const it = $('#menu').$items[+b.dataset.i], fn = MENU.onPick;
+    closeMenu(); if (fn && it) fn(it.act);
+  });
+  document.addEventListener('click', (e) => { if (!$('#menu').hidden && !e.target.closest('#menu') && e.target.closest('[aria-haspopup="menu"]') !== MENU.btn) closeMenu(); }, true);
+  document.addEventListener('keydown', (e) => {
+    const m = $('#menu'); if (m.hidden) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeMenu(); return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const items = [...m.querySelectorAll('button:not([disabled])')], i = items.indexOf(document.activeElement);
+      items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+    }
+  });
+  window.addEventListener('resize', closeMenu);
+  bindLayout();
   // riepilogo, ore silenziose e backup
   $('#sched-form').onsubmit = saveSchedule;
   $('#sched-form').onchange = syncSched;
   $('#sum-send').onclick = sendSummary; $('#bk-now').onclick = backupNow;
+  $('#dev-body').onclick = (e) => { const b = e.target.closest('[data-dev]'); if (b) revokeDevice(b); };
+  $('#dev-body').onchange = async (e) => {
+    if (e.target.id !== 'dev-twofa') return;
+    try { await api('/api/settings', { method: 'PUT', body: { twofa: e.target.checked } }); toast(e.target.checked ? 'Verifica in due passaggi attiva' : 'Verifica in due passaggi spenta'); }
+    catch (err) { toast(err.message, true); }
+    loadDevices();
+  };
   $('#k-full').onclick = toggleFullscreen;
   document.addEventListener('visibilitychange', () => { if (S.tab === 'schermo' && !document.hidden) requestWake(); });
   window.addEventListener('hashchange', route);
@@ -1998,7 +2481,8 @@ async function boot() {
   enter.monitor = () => loadChecks();
   // i dati arrivano dal ciclo periodico (parte subito entrando nella sezione)
   enter.porte = () => { if (PT.data) renderPorts(); if (!CHK.loaded) loadChecks().then(renderPorts); };
-  enter.sistema = () => { loadSystem().catch((e) => toast(e.message, true)); loadSchedule(); loadUpdates(); };
+  enter.sistema = () => { loadSystem().catch((e) => toast(e.message, true)); loadSchedule(); loadDevices(); };
+  enter.aggiornamenti = () => { renderUpdatesPage(); loadUpdates(); };
   enter.eventi = () => loadEvents().catch((e) => toast(e.message, true));
   enter.panoramica = () => { updateLiveCharts(); loadTop().catch(() => {}); };
   enter.schermo = () => { loadTop().catch(() => {}); };
@@ -2010,7 +2494,8 @@ async function boot() {
   every(15000, 'porte', loadPorts);
   every(15000, 'sistema', loadSystem);
   every(30000, 'sistema', loadSchedule);
-  every(30000, ['container', 'sistema'], loadUpdates);
+  every(15000, ['container', 'aggiornamenti'], loadUpdates);
+  every(120000, '*', () => { if (S.tab !== 'container' && S.tab !== 'aggiornamenti') loadUpdates(); });
   every(10000, 'eventi', loadEvents);
   every(5000, ['panoramica', 'schermo'], loadTop);
   every(15000, ['panoramica', 'schermo'], () => loadContainers(false));
@@ -2018,7 +2503,8 @@ async function boot() {
   every(30000, '*', () => { if (S.tab !== 'container') loadContainers(false); if (S.tab !== 'monitor') loadChecks(); });
   api('/api/settings').then((d) => { S.thresholds = d.alerts; }).catch(() => {});
   api('/api/system').then((d) => { S.info = d; $('#host').textContent = d.hostname; $('#model').textContent = d.model; $('#ret-days').textContent = d.retention_days; $('#k-host').textContent = d.hostname; }).catch(() => {});
-  await seedLive();
+  await Promise.all([seedLive(), loadLayout()]);
+  applyLayout('panoramica');
   route();
   setInterval(loop, 500); loop();
 }

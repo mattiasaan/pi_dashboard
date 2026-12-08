@@ -147,8 +147,10 @@ def test_token_roundtrip_expiry_and_tamper():
     t = auth.make_token(now=1000)
     assert auth.valid_token(t, now=1001)
     assert not auth.valid_token(t, now=1000 + config.SESSION_HOURS * 3600 + 5)
-    exp, sig = t.split(".")
-    assert not auth.valid_token(f"{int(exp) + 100}.{sig}", now=1001)
+    exp, dev, sig = t.split(".")
+    assert dev == "-"
+    assert not auth.valid_token(f"{int(exp) + 100}.{dev}.{sig}", now=1001)
+    assert not auth.valid_token(f"{exp}.altro.{sig}", now=1001)
     assert not auth.valid_token("spazzatura") and not auth.valid_token(None)
     auth.init("altra-chiave")
     assert not auth.valid_token(t, now=1001)

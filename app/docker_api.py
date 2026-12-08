@@ -245,7 +245,7 @@ def registry_digest(ref: str) -> str:
         raise RuntimeError(getattr(e, "explanation", None) or str(e)) from e
 
 
-def run_host_job(kind: str, target: str, script: str) -> str:
+def run_host_job(kind: str, target: str, script: str, labels: dict | None = None) -> str:
     """Esegue uno script sull'host con un container temporaneo che entra nei namespace di PID 1 (come via SSH).
     Il container resta finché la dashboard non ne ha letto log ed esito: sopravvive anche al riavvio della dashboard."""
     now = int(time.time())
@@ -254,7 +254,7 @@ def run_host_job(kind: str, target: str, script: str) -> str:
         client().containers.run(
             config.SELF_IMAGE, ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--", "sh", "-c", script],
             privileged=True, pid_mode="host", detach=True, entrypoint="", name=name,
-            labels={JOB_LABEL: kind, "pi-dashboard.target": target, "pi-dashboard.started": str(now)})
+            labels={JOB_LABEL: kind, "pi-dashboard.target": target, "pi-dashboard.started": str(now), **(labels or {})})
     except DockerException as e:
         raise RuntimeError(getattr(e, "explanation", None) or str(e)) from e
     return name
@@ -271,6 +271,7 @@ def host_jobs(kind: str | None = None) -> list[dict]:
         if kind and lb.get(JOB_LABEL) != kind:
             continue
         out.append({"name": c.name, "kind": lb.get(JOB_LABEL), "target": lb.get("pi-dashboard.target", ""),
+                    "action": lb.get("pi-dashboard.action"),
                     "started": int(lb.get("pi-dashboard.started") or 0), "running": c.status in ("running", "created"),
                     "exit_code": st.get("ExitCode"), "finished_at": st.get("FinishedAt")})
     return out

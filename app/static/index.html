@@ -29,6 +29,12 @@
     <symbol id="i-more" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g></symbol>
     <symbol id="i-ports" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 19v-4h8v4M9 9v2M12 9v2M15 9v2"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
+    <symbol id="i-update" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5M12 8v5l3 2"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+    <symbol id="i-dots" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></g></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></g></symbol>
+    <symbol id="i-layout" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></symbol>
   </defs>
 </svg>
@@ -41,6 +47,7 @@
       <a href="#storico" data-tab="storico"><svg class="ic"><use href="#i-history"/></svg><span class="lb">Storico</span></a>
       <a href="#processi" data-tab="processi"><svg class="ic"><use href="#i-proc"/></svg><span class="lb">Processi</span></a>
       <a href="#container" data-tab="container"><svg class="ic"><use href="#i-box"/></svg><span class="lb">Container</span><span class="count" id="nav-ctr"></span></a>
+      <a href="#aggiornamenti" data-tab="aggiornamenti"><svg class="ic"><use href="#i-update"/></svg><span class="lb">Aggiornamenti</span><span class="count" id="nav-upd"></span></a>
       <a href="#porte" data-tab="porte"><svg class="ic"><use href="#i-ports"/></svg><span class="lb">Porte</span><span class="count" id="nav-pt"></span></a>
       <a href="#monitor" data-tab="monitor"><svg class="ic"><use href="#i-pulse"/></svg><span class="lb">Monitor</span><span class="count" id="nav-mon"></span></a>
       <a href="#sistema" data-tab="sistema"><svg class="ic"><use href="#i-gear"/></svg><span class="lb">Sistema</span></a>
@@ -58,36 +65,34 @@
 
     <!-- PANORAMICA -->
     <section class="tab" id="tab-panoramica" hidden>
-      <h1>Panoramica</h1>
-      <p class="lead">Stato in tempo reale, aggiornato ogni 2 secondi.</p>
-      <div class="grid g4" id="tiles"></div>
-      <div class="grid g-main mt">
-        <div class="panel">
+      <div class="page-head"><div><h1>Panoramica</h1>
+      <p class="lead">Stato in tempo reale, aggiornato ogni 2 secondi.</p></div>
+      <button class="btn sm ghost lay-toggle" type="button" data-lay-edit="panoramica"><svg class="ic"><use href="#i-layout"/></svg>Personalizza</button></div>
+      <div class="lay-bar" data-lay-bar="panoramica" hidden></div>
+      <div class="grid lay-grid lay3" id="ov-grid" data-lay-root="panoramica">
+        <div class="lay-block span-all" data-block="tiles"><div class="grid g4" id="tiles"></div></div>
+        <div class="panel lay-block" data-block="cores">
           <div class="panel-head"><h2>Core della CPU</h2><span class="sub" id="cpu-sub"></span></div>
           <div class="cores" id="cores"></div>
         </div>
-        <div class="panel">
+        <div class="panel lay-block" data-block="quick">
           <div class="panel-head"><h2>In breve</h2><span class="sub">Carico, rete e disco</span></div>
           <dl class="kv" id="quick"></dl>
         </div>
-      </div>
-      <div class="grid g3 mt">
-        <div class="panel">
+        <div class="panel lay-block" data-block="ctr">
           <div class="panel-head"><h2>Container</h2><a class="sub link" href="#container">Apri</a></div>
           <div id="ov-ctr" class="rows"></div>
         </div>
-        <div class="panel">
+        <div class="panel lay-block" data-block="top">
           <div class="panel-head"><h2>Processi più attivi</h2><a class="sub link" href="#processi">Apri</a></div>
           <div id="ov-top" class="rows"></div>
         </div>
-        <div class="panel">
+        <div class="panel lay-block" data-block="mon">
           <div class="panel-head"><h2>Monitor</h2><a class="sub link" href="#monitor">Apri</a></div>
           <div id="ov-mon" class="rows"></div>
         </div>
-      </div>
-      <div class="grid g2 mt">
-        <div class="panel"><div class="panel-head"><h2>CPU</h2><span class="sub">Ultimi 5 minuti</span></div><div class="chart-box"><canvas id="c-live-cpu" role="img" aria-label="Utilizzo CPU negli ultimi 5 minuti"></canvas></div></div>
-        <div class="panel"><div class="panel-head"><h2>Rete</h2><div class="legend" id="lg-live-net"></div></div><div class="chart-box"><canvas id="c-live-net" role="img" aria-label="Traffico di rete negli ultimi 5 minuti"></canvas></div></div>
+        <div class="panel lay-block" data-block="live-cpu"><div class="panel-head"><h2>CPU</h2><span class="sub">Ultimi 5 minuti</span></div><div class="chart-box"><canvas id="c-live-cpu" role="img" aria-label="Utilizzo CPU negli ultimi 5 minuti"></canvas></div></div>
+        <div class="panel lay-block" data-block="live-net"><div class="panel-head"><h2>Rete</h2><div class="legend" id="lg-live-net"></div></div><div class="chart-box"><canvas id="c-live-net" role="img" aria-label="Traffico di rete negli ultimi 5 minuti"></canvas></div></div>
       </div>
     </section>
 
@@ -104,19 +109,21 @@
           <button type="button" data-r="30d" aria-pressed="false">30 giorni</button>
         </div>
         <span class="grow"></span>
+        <button class="btn ghost lay-toggle" type="button" data-lay-edit="storico"><svg class="ic"><use href="#i-layout"/></svg>Personalizza</button>
         <button class="btn" id="csv" type="button">Scarica CSV</button>
       </div>
-      <div class="panel" id="ep-panel">
+      <div class="lay-bar" data-lay-bar="storico" hidden></div>
+      <div class="panel lay-block" id="ep-panel" data-block="episodes">
         <div class="panel-head"><h2>Episodi di carico</h2><span class="sub" id="ep-sub"></span></div>
         <div id="ep-list"><p class="muted" style="margin:0">Caricamento…</p></div>
       </div>
-      <div class="grid g2 mt" id="hist-grid"></div>
-      <div class="grid g2 mt" id="ctr-hist">
-        <div class="panel"><div class="panel-head"><h2>CPU per container</h2><span class="sub">100% = un core</span></div>
+      <div class="grid lay-grid lay2" id="hist-grid" data-lay-root="storico"></div>
+      <div hidden id="ctr-hist">
+        <div class="panel lay-block" data-block="ccpu"><div class="panel-head"><h2>CPU per container</h2><span class="sub">100% = un core</span></div>
           <div class="muted" id="sum-ccpu" style="font-size:12.5px;margin:-6px 0 8px;min-height:19px"></div>
           <div class="legend ctr-legend" id="lg-ccpu"></div>
           <div class="chart-box tall"><canvas id="h-ccpu" role="img" aria-label="CPU per container"></canvas></div></div>
-        <div class="panel"><div class="panel-head"><h2>Memoria per container</h2></div>
+        <div class="panel lay-block" data-block="cmem"><div class="panel-head"><h2>Memoria per container</h2></div>
           <div class="muted" id="sum-cmem" style="font-size:12.5px;margin:-6px 0 8px;min-height:19px"></div>
           <div class="legend ctr-legend" id="lg-cmem"></div>
           <div class="chart-box tall"><canvas id="h-cmem" role="img" aria-label="Memoria per container"></canvas></div></div>
@@ -162,6 +169,9 @@
           <button type="button" data-f="stopped" aria-pressed="false">Fermi <span class="n" id="n-stop"></span></button>
         </div>
         <input type="search" id="c-q" placeholder="Cerca container" aria-label="Cerca container" class="grow-min">
+        <div class="seg" id="c-view" role="group" aria-label="Vista">
+          <button type="button" data-v="cards" aria-pressed="true">Schede</button><button type="button" data-v="list" aria-pressed="false">Elenco</button>
+        </div>
         <span class="grow"></span>
         <button class="btn primary" id="c-startall" type="button" hidden>Avvia tutti i fermi</button>
       </div>
@@ -191,6 +201,31 @@
       <datalist id="pt-projects"></datalist>
     </section>
 
+    <!-- AGGIORNAMENTI -->
+    <section class="tab" id="tab-aggiornamenti" hidden>
+      <h1>Aggiornamenti</h1>
+      <p class="lead">Progetti Docker Compose e pacchetti del Raspberry. Ogni azione gira sul Raspberry nella cartella del progetto, come la lanceresti tu via SSH, e ha il suo log qui a destra.</p>
+      <div id="up-bar"></div>
+      <div class="up-layout">
+        <div class="up-main">
+          <div id="up-projects"><div class="panel empty">Caricamento…</div></div>
+          <div class="panel mt"><div class="panel-head"><h2>Pacchetti del sistema (apt)</h2><span class="sub" id="apt-sub"></span></div>
+            <div id="apt-body"><p class="muted" style="margin:0">Caricamento…</p></div></div>
+        </div>
+        <aside class="up-side">
+          <div class="panel up-activity">
+            <div class="panel-head"><h2>Attività</h2>
+              <select id="up-filter" class="sm" aria-label="Filtra per progetto"><option value="">Tutti i progetti</option></select></div>
+            <div id="up-jobs" class="up-jobs"></div>
+          </div>
+          <div class="panel mt up-logbox" id="up-logbox" hidden>
+            <div class="panel-head"><h2 id="up-log-title">Log</h2><span id="up-log-st"></span></div>
+            <pre class="logs up-log" id="up-log" tabindex="0"></pre>
+          </div>
+        </aside>
+      </div>
+    </section>
+
     <!-- MONITOR -->
     <section class="tab" id="tab-monitor" hidden>
       <h1>Monitor</h1>
@@ -203,9 +238,11 @@
         </div>
         <input type="search" id="chk-q" placeholder="Cerca controllo o progetto" aria-label="Cerca controlli" class="grow-min">
         <span class="grow"></span>
+        <button class="btn ghost lay-toggle" type="button" data-lay-edit="monitor"><svg class="ic"><use href="#i-layout"/></svg>Personalizza</button>
         <button class="btn" id="chk-runall" type="button">Controlla tutti ora</button>
         <button class="btn primary" id="chk-add" type="button">Aggiungi controllo</button>
       </div>
+      <div class="lay-bar" data-lay-bar="monitor" hidden></div>
       <div id="chk-list"></div>
       <datalist id="chk-groups"></datalist>
     </section>
@@ -241,8 +278,8 @@
           </form>
           <div id="bk-list" class="mt"></div>
         </div>
-        <div class="panel"><div class="panel-head"><h2>Aggiornamenti di sistema</h2><span class="sub" id="apt-sub"></span></div>
-          <div id="apt-body"><p class="muted" style="margin:0">Caricamento…</p></div></div>
+        <div class="panel"><div class="panel-head"><h2>Accesso e dispositivi</h2><span class="sub" id="dev-sub"></span></div>
+          <div id="dev-body"><p class="muted" style="margin:0">Caricamento…</p></div></div>
         <div class="panel"><div class="panel-head"><h2>Database</h2></div>
           <dl class="kv" id="sys-db"></dl>
           <div class="actions-row"><a class="btn" href="/api/db/download" download>Scarica una copia del database</a></div>
@@ -324,6 +361,7 @@
 <dialog id="dlg-more" class="sheet">
   <h2>Altre sezioni</h2>
   <nav class="more-list" aria-label="Altre sezioni">
+    <a href="#aggiornamenti" data-tab="aggiornamenti"><svg class="ic"><use href="#i-update"/></svg>Aggiornamenti<span class="count" id="more-upd"></span></a>
     <a href="#porte" data-tab="porte"><svg class="ic"><use href="#i-ports"/></svg>Porte e link<span class="count" id="more-pt"></span></a>
     <a href="#monitor" data-tab="monitor"><svg class="ic"><use href="#i-pulse"/></svg>Monitor<span class="count" id="more-mon"></span></a>
     <a href="#sistema" data-tab="sistema"><svg class="ic"><use href="#i-gear"/></svg>Sistema</a>
@@ -356,19 +394,22 @@
   <div class="actions wrap" id="pd-actions"></div>
 </dialog>
 
-<dialog id="dlg-upd" class="sheet wide-sheet">
-  <div class="dlg-head"><h2 id="ud-title">Aggiorna</h2><button class="btn sm ghost" id="ud-close" type="button">Chiudi</button></div>
-  <dl class="kv" id="ud-info"></dl>
-  <div id="ud-opts" class="mt">
-    <label class="switch"><input type="checkbox" id="ud-git" checked><span class="track"></span><span>Scarica il codice nuovo (git pull)</span></label>
-    <label class="switch"><input type="checkbox" id="ud-images" checked><span class="track"></span><span>Scarica le immagini nuove (docker compose pull)</span></label>
-    <label class="switch"><input type="checkbox" id="ud-build" checked><span class="track"></span><span>Ricostruisci le immagini del progetto (--build)</span></label>
-  </div>
-  <p class="muted small" id="ud-note"></p>
-  <div id="ud-status" aria-live="polite"></div>
-  <pre class="logs upd-log" id="ud-log" tabindex="0" hidden></pre>
-  <div class="actions wrap"><button class="btn" id="ud-last" type="button" hidden>Log dell'ultimo aggiornamento</button><span class="grow"></span><button class="btn primary" id="ud-go" type="button">Aggiorna</button></div>
+
+<dialog id="dlg-big" class="sheet big-chart">
+  <div class="dlg-head"><h2 id="big-title">Grafico</h2>
+    <div class="dlg-tools">
+      <div class="seg" id="big-range" role="group" aria-label="Intervallo">
+        <button type="button" data-r="1h">1 ora</button><button type="button" data-r="6h">6 ore</button><button type="button" data-r="24h">24 ore</button><button type="button" data-r="7d">7 giorni</button><button type="button" data-r="30d">30 giorni</button>
+      </div>
+      <button class="btn sm" id="big-full" type="button">Schermo intero</button>
+      <button class="btn sm" id="big-close" type="button">Chiudi</button>
+    </div></div>
+  <div class="big-chips" id="big-chips" aria-label="Misure da sovrapporre"></div>
+  <div class="big-box"><canvas id="big-canvas" role="img" aria-label="Grafico grande"></canvas></div>
+  <p class="muted small" id="big-note" style="margin:8px 0 0"></p>
 </dialog>
+
+<div id="menu" class="menu" role="menu" hidden></div>
 
 <dialog id="dlg-ctr" class="sheet">
   <div class="dlg-head"><h2 id="cd-title">Container</h2><button class="btn sm ghost" id="cd-close" type="button">Chiudi</button></div>
@@ -419,6 +460,9 @@
   <div class="panel-head"><h2>Tempo di risposta</h2>
     <div class="seg" id="cdt-range" role="group" aria-label="Intervallo"><button type="button" data-h="1" aria-pressed="false">1 ora</button><button type="button" data-h="24" aria-pressed="true">24 ore</button><button type="button" data-h="168" aria-pressed="false">7 giorni</button></div></div>
   <div class="chart-box"><canvas id="cdt-chart" role="img" aria-label="Tempo di risposta"></canvas></div>
+  <div id="cdt-err"></div>
+  <div class="diag-head"><h2>Diagnosi</h2><button class="btn sm" id="cdt-diag" type="button">Fai la diagnosi</button></div>
+  <div id="cdt-diag-out" class="diag"><p class="muted small" style="margin:0">Controlla passo per passo nome, connessione, certificato e risposta, per capire dove si ferma.</p></div>
   <h2 style="margin-top:18px">Interruzioni</h2>
   <div id="cdt-inc" class="rows"></div>
   <h2 style="margin-top:18px">Manutenzione</h2>

@@ -79,6 +79,11 @@ PROJECT_UPDATES = os.environ.get("PROJECT_UPDATES", "true").lower() == "true"
 # monta quel disco nel container e indica qui il percorso.
 BACKUP_DIR = Path(os.environ.get("BACKUP_DIR", "") or DATA_DIR / "backups").resolve()
 
+# Verifica in due passaggi: alla prima entrata da un dispositivo arriva un codice su Telegram (solo con il bot
+# configurato). TWOFA=false la spegne del tutto (per esempio se il bot non funziona e devi entrare lo stesso).
+TWOFA = os.environ.get("TWOFA", "true").lower() == "true"
+TWOFA_REMEMBER_DAYS = max(1, _int("TWOFA_REMEMBER_DAYS", 90))       # per quanti giorni un dispositivo resta ricordato
+
 
 def _write_private(path: Path, text: str) -> None:
     """Crea il file già con permessi 0600 (nessun istante in cui è leggibile da altri)."""

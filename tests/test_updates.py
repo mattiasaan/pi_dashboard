@@ -72,13 +72,13 @@ def test_update_runs_and_is_recorded(fresh_db, host):
     fake_docker.STATE["job_output"]["update"] = (fake_docker.UPDATE_OUTPUT, 0, 3600)    # resta in corso
     job = updates.start_update("immich")
     assert updates.job_log(job)["running"] is True and updates.job_log(job)["log"].startswith("Cartella: /home/pi/immich")
-    with pytest.raises(ValueError):
+    with pytest.raises(updates.Busy):
         updates.start_update("immich")                           # uno alla volta
     fake_docker.STATE["jobs"][0]["secs"] = 0                     # finito
     [rec] = updates.poll_jobs()
     assert rec["ok"] and rec["project"] == "immich" and "Aggiornamento completato" in rec["log"]
     assert fake_docker.STATE["jobs"] == [] and updates.job_log(job)["ok"] is True
-    assert any("«immich» aggiornato" in e["message"] for e in db.events(kind="update"))
+    assert any("«immich»: aggiornamento completo riuscito" in e["message"] for e in db.events(kind="update"))
     with pytest.raises(LookupError):
         updates.start_update("non-esiste")
     with pytest.raises(PermissionError):

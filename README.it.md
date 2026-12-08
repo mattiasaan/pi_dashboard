@@ -8,7 +8,7 @@ Dashboard web scura e minimale per controllare un Raspberry Pi dal browser, in u
 
 **Panoramica** (aggiornata ogni 2 secondi): CPU totale e per core, frequenza, memoria e swap, temperatura, disco, rete, I/O del disco, carico medio, tempo di accensione, sparkline.
 
-**Storico**: grafici da 1 ora a 30 giorni di CPU, memoria, temperatura, velocità della ventola, rete, I/O, carico, frequenza e spazio disco, con media, minimo e massimo e download in CSV. I periodi senza dati (Pi spento) appaiono come interruzioni.
+**Storico**: grafici da 1 ora a 30 giorni di CPU, memoria, temperatura, velocità della ventola, rete, I/O, carico, frequenza e spazio disco, con media, minimo e massimo e download in CSV. I periodi senza dati (Pi spento) appaiono come interruzioni. Ogni grafico si apre **a tutto schermo** e lì si possono **sovrapporre** altre misure (per esempio CPU, temperatura e ventola insieme), ognuna con la sua scala.
 
 **Episodi di carico** (nello Storico): quando CPU o memoria restano oltre l'85% per almeno 10 minuti la dashboard lo registra con inizio, fine, media, picco e i processi che lo causavano (CPU in core, memoria usata, comando, container o servizio systemd). Gli episodi si vedono come fasce arancioni nei grafici e finiscono anche negli Eventi; un episodio interrotto da un riavvio (per esempio per la memoria esaurita) resta registrato. Soglie e durata si cambiano da **Sistema**; si conservano 90 giorni.
 
@@ -22,12 +22,16 @@ Dashboard web scura e minimale per controllare un Raspberry Pi dal browser, in u
 - **Riavvio automatico** per container: se si ferma senza che l'abbia fermato la dashboard, riparte da solo (fino a 3 volte in 10 minuti, poi smette e ti avvisa)
 - Dettagli (immagine, comando, reti, cartelle, nomi delle variabili d'ambiente senza i valori), log anche in diretta
 - Spazio usato da Docker e pulizia sicura (immagini senza nome e cache di build; mai container né volumi)
-- **Aggiornamenti**: ogni 6 ore controlla, senza scaricare nulla, se nel registro c'è una versione nuova delle immagini e se il repository git di ogni progetto Compose ha commit nuovi. Con **Aggiorna…** sul progetto esegue sul Raspberry, nella cartella del progetto, `git pull`, `docker compose pull` e `docker compose up -d --build`, con il log in diretta: niente SSH. Git gira come il proprietario della cartella, quindi con le sue chiavi SSH. Funziona anche per la dashboard stessa (si riavvia da sola)
+- Vista a **schede** o a **elenco** compatto; progetti **richiudibili** con il totale di CPU e RAM; a vista solo l'azione principale (Avvia o Riavvia) e il log, il resto (Dettagli, Ferma, Rimuovi, riavvio automatico, azioni sul progetto) nel menu **⋯**
+
+**Aggiornamenti** (pagina a parte): ogni 6 ore controlla, senza scaricare nulla, se nel registro c'è una versione nuova delle immagini e se il repository git di ogni progetto Compose ha commit nuovi, e quali pacchetti `apt` sono da aggiornare. Su ogni progetto ci sono azioni precise, eseguite sul Raspberry nella cartella del progetto come via SSH: **Novità** (`git fetch` e l'elenco dei commit in arrivo), **git pull**, **Scarica immagini**, **Ricostruisci**, **Applica e riavvia** (`up -d`), **Riavvia** e **Aggiorna tutto**. Ogni azione finisce nell'elenco *Attività* con il suo log, da seguire in diretta e da rileggere dopo (90 giorni). Git gira come il proprietario della cartella, quindi con le sue chiavi SSH. Funziona anche per la dashboard stessa (si riavvia da sola).
 - La dashboard non può fermare o riavviare sé stessa
 
 **Porte e link**: tutte le porte usate sul Pi, raggruppate per progetto, con chi le usa (container, servizio systemd, programma) e da dove si raggiungono (tutte le reti, solo Tailscale, solo il Pi); i link di Tailscale Serve e Funnel; avvisi sui conflitti; ricerca di una porta libera; nomi, note, porte riservate e link aggiunti a mano. Vedi [la sezione dedicata](#porte-e-link).
 
 **Monitor**: vedi [la sezione dedicata](#monitor).
+
+**Pagine su misura**: in Panoramica, Storico e Monitor il pulsante **Personalizza** permette di cambiare l'ordine delle schede (trascinandole o con le frecce), di allargarle a **2x1** e di nascondere quelle che non servono. La disposizione è salvata sul Raspberry ed è uguale su ogni dispositivo; sul telefono c'è una colonna sola e conta solo l'ordine.
 
 **Modalità schermo**: vista per un tablet appeso al muro (`/#schermo`), con orologio grande, schermo sempre acceso e schermo intero.
 
@@ -36,6 +40,8 @@ Dashboard web scura e minimale per controllare un Raspberry Pi dal browser, in u
 **Riepilogo, ore silenziose e backup** (in Sistema): un riepilogo su Telegram (e sul webhook) ogni giorno o ogni settimana, all'ora che scegli, con sistema, Monitor, episodi, avvisi, container, aggiornamenti ed esito del backup. Nelle ore silenziose passano solo gli avvisi critici; gli altri arrivano in un messaggio solo alla fine. Ogni settimana, 5 minuti prima del riepilogo, un backup compresso e verificato del database in `data/backups`: si tengono per un anno, poi il più vecchio si cancella. Gli orari sono quelli del Raspberry.
 
 **Avvisi**: temperatura, CPU, memoria, disco, sotto-tensione, throttling, container che si fermano o diventano "unhealthy", controlli del Monitor che non rispondono o diventano lenti. In dashboard, su Telegram e/o su un webhook (ntfy, Discord, Slack, Home Assistant). Scattano solo se la condizione dura abbastanza e segnalano anche il rientro.
+
+**Accesso**: password e, se il bot Telegram è configurato, **verifica in due passaggi**: la prima volta che entri da un dispositivo nuovo arriva un codice su Telegram; poi il dispositivo resta ricordato per 90 giorni (`TWOFA_REMEMBER_DAYS`). In **Sistema** vedi i dispositivi ricordati e puoi revocarli (escono subito).
 
 **Ogni schermo**: telefono (barra in basso), tablet (barra laterale con icone), computer (barra laterale completa). Installabile come app (serve HTTPS).
 
@@ -134,6 +140,7 @@ Opzioni (in *Opzioni avanzate*): codici HTTP accettati (predefinito `200-399`, p
 - **Manutenzione**: durante un aggiornamento sospendi un controllo, o tutto un progetto, per 15 minuti, 1 ora, 4 ore o 24 ore. Niente controlli, niente avvisi e niente interruzioni registrate; alla fine riparte da solo (o con *Riprendi*). Nella pagina di stato appare «In manutenzione».
 - **Avvisi silenziati** per singolo controllo: restano negli Eventi ma non vanno su Telegram né al webhook.
 - *Controlla tutti ora* e *Duplica* (nel dettaglio) per creare in fretta controlli simili.
+- **Errori chiari**: quando un controllo non risponde, nel dettaglio c'è l'errore completo, una spiegazione di cosa può essere e cosa ha risposto il servizio (per gli health endpoint, il JSON). **Fai la diagnosi** controlla passo per passo nome (DNS), connessione alla porta, certificato e risposta, si ferma dove c'è il problema e dice cosa controllare; per un servizio sul Raspberry dice anche se il container che usa quella porta è fermo.
 
 **Pagina di stato** (facoltativa). Con `STATUS_PAGE=true`, `/status` mostra una pagina di sola lettura con i controlli marcati come pubblici: nome, stato, disponibilità, una piccola cronologia. Senza login e senza indirizzi, ma raggiungibile solo da `ALLOWED_NETWORKS`.
 
@@ -187,6 +194,8 @@ Tutto nel file `.env`. Dopo ogni modifica: `docker compose up -d`.
 | `UPDATES_SCAN_HOURS` | `6` | Ogni quante ore controllare gli aggiornamenti (`0` = mai, solo a mano). |
 | `PROJECT_UPDATES` | `true` | `false` toglie il pulsante che aggiorna un progetto. |
 | `BACKUP_DIR` | `data/backups` | Dove salvare i backup settimanali, come percorso nel container (per un altro disco montalo come volume). |
+| `TWOFA` | `true` | Verifica in due passaggi con Telegram (solo con il bot configurato). `false` la spegne del tutto. |
+| `TWOFA_REMEMBER_DAYS` | `90` | Per quanti giorni un dispositivo resta ricordato dopo il codice. |
 | `TAILSCALE_SOCKET` | automatico | Socket di `tailscaled` da cui leggere Serve e Funnel, come percorso dentro il container. Vuoto: `/host/run/tailscale/tailscaled.sock`. |
 | `TAILSCALE_SIDECARS` | `true` | Legge Serve e Funnel anche dai container `tailscale/tailscale`. |
 | `DOCKER_ENABLED` | `true` | `false` disattiva la gestione dei container. |
@@ -228,7 +237,7 @@ Python 3.11 o superiore, qualsiasi sistema:
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check . && pytest                       # 123 test, senza Pi né Docker
+ruff check . && pytest                       # 137 test, senza Pi né Docker
 DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # dati di esempio e Docker simulato
 ```
 
@@ -253,6 +262,7 @@ Il frontend è JavaScript semplice, senza build. Vedi [CONTRIBUTING.md](CONTRIBU
 - **«Aggiorna…» fallisce su `git pull`.** Il log dice perché. Di solito: modifiche locali nella cartella (`git status` sul Pi), oppure un repository privato via HTTPS senza credenziali salvate: usa l'indirizzo SSH (`git@github.com:...`) con la chiave del proprietario della cartella.
 - **Non vedo «Aggiorna…» su un progetto.** Serve un progetto Docker Compose con la sua cartella sul Pi: i container avviati con `docker run` si aggiornano a mano. Il motivo è scritto nella finestra del progetto.
 - **Ripristinare un backup.** `docker compose down`, `gunzip -c data/backups/raspberry-AAAAMMGG-HHMM.db.gz > data/metrics.db`, `docker compose up -d`.
+- **Non mi arriva il codice su Telegram.** Controlla `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` (con «Invia prova Telegram» in Sistema). Per entrare intanto: `TWOFA=false` nel `.env` e `docker compose up -d`.
 - **Ho dimenticato la password.** Cambia `DASH_PASSWORD` nel `.env` e `docker compose up -d`. Dopo 5 errori il login si blocca 5 minuti (o riavvia il container).
 - **Uso troppo la SD?** Le scritture sono poche; aumenta `SAMPLE_INTERVAL` (per esempio `30`) per ridurle.
 

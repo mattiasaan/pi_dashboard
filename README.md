@@ -7,17 +7,20 @@ A dark, minimal web dashboard for your Raspberry Pi, in a single Docker containe
 ## Features
 
 - **Overview**: CPU total and per core, memory and swap, temperature, frequency, disk, network, disk I/O, load average. Live every 2 seconds, with sparklines.
-- **History**: 1 hour to 30 days of CPU, memory, temperature, fan speed, network, I/O, load, frequency and disk, with average / min / max and CSV export. Gaps (Pi switched off) show as gaps, not as fake lines.
+- **History**: 1 hour to 30 days of CPU, memory, temperature, fan speed, network, I/O, load, frequency and disk, with average / min / max and CSV export. Gaps (Pi switched off) show as gaps, not as fake lines. Every chart opens **full screen**, where other measures can be **overlaid** (CPU, temperature and fan together, for example), each on its own scale.
 - **Load episodes** (in History): when CPU or memory stay above 85 % for at least 10 minutes the dashboard records start, end, average, peak and the processes behind it (CPU in cores, memory, command, container or systemd service). Episodes show as orange bands on the charts and are also logged in Events; one cut short by a reboot (out of memory, for example) is kept. Thresholds and duration are set in **System**; kept for 90 days.
 - **CPU and memory per container** (in History): the busiest containers over time, every minute for 48 hours and as hourly averages for 30 days.
 - **Processes**: search, sort, group by name, details (command, user, memory, open files, listening ports), terminate / kill / pause / resume. PID 1 and the dashboard itself are protected.
 - **Docker**: every container including stopped ones, grouped by Compose project; start, stop, restart, **remove** (stopped ones only, like `docker rm`), bulk actions, details, live logs, per-container **auto-restart**, disk usage and a safe prune (never touches containers or volumes).
-- **Updates**: every 6 hours it checks, without downloading anything, whether the registry has a newer version of each image and whether each Compose project's git repository has new commits. **Update…** on a project runs `git pull`, `docker compose pull` and `docker compose up -d --build` on the Pi, in the project folder, with a live log: no SSH needed. Git runs as the folder's owner, with their SSH keys. It also works for the dashboard itself (it restarts by itself).
+- **Containers**: card or compact **list** view, **collapsible** projects with CPU and RAM totals, only the main action (Start or Restart) and the log in sight, everything else in the **⋯** menu.
+- **Updates** (own page): every 6 hours it checks, without downloading anything, for newer images in the registry, new commits in each Compose project's git repository, and `apt` upgrades. Each project has precise actions run on the Pi in the project folder, as over SSH: **News** (`git fetch` and the incoming commits), **git pull**, **Pull images**, **Rebuild**, **Apply and restart** (`up -d`), **Restart** and **Update all**. Every action is listed under *Activity* with its log, live and afterwards (90 days). Git runs as the folder's owner, with their SSH keys. It also works for the dashboard itself.
+- **Custom pages**: on Overview, History and Monitor, **Customize** lets you reorder cards (drag them or use the arrows), make them **2x1** wide and hide the ones you do not need. The layout is stored on the Pi and is the same on every device.
 - **Ports and links**: every port in use on the Pi, grouped by project, with what uses it (container, systemd service, program) and where it can be reached from (every network, Tailscale only, the Pi only); Tailscale Serve and Funnel links; conflict warnings; a free-port finder; names, notes, reserved ports and links you add by hand. See [below](#ports-and-links).
 - **Monitor** (uptime-robot style): see [below](#monitor).
 - **Alerts**: temperature, CPU, memory, disk, under-voltage, throttling, containers that stop or become unhealthy, monitor checks that fail or become slow. In the dashboard, by Telegram and/or a generic webhook (ntfy, Discord, Slack, Home Assistant). Each alert fires only after the condition lasts, and reports when it clears.
 - **System**: model, OS, power status, fan speed (Pi 5), disks with a "full in N days" forecast, network interfaces, database backup download, reboot and shutdown (password asked again), `apt` packages waiting for an upgrade (listed only, never installed).
 - **Summary, quiet hours and backup** (in System): a daily or weekly summary on Telegram (and the webhook) at the time you choose, with system, Monitor, episodes, alerts, containers, updates and the backup result. During quiet hours only critical alerts go out; the others arrive in one message when they end. Every week, 5 minutes before the summary, a compressed and verified copy of the database goes to `data/backups`; backups are kept for a year. Times follow the Pi's time zone.
+- **Access**: password and, when the Telegram bot is configured, **two-step verification**: the first login from a new device needs a code sent to Telegram; the device is then remembered for 90 days (`TWOFA_REMEMBER_DAYS`). Remembered devices are listed in **System** and can be revoked (they are logged out at once).
 - **Any screen**: phone (bottom bar), tablet (icon rail), desktop (sidebar). A kiosk mode (`/#schermo`) for a wall tablet that keeps the screen awake. Installable as an app (needs HTTPS).
 
 ## Supported hardware
@@ -113,6 +116,7 @@ Options (under *Advanced options*): accepted status codes (default `200-399`, fo
 - **Maintenance**: during an update pause a check, or a whole project, for 15 minutes, 1, 4 or 24 hours. No checks, no alerts, no incidents; it resumes by itself (or with *Resume*). The status page shows "maintenance".
 - **Muted alerts** per check: still logged in Events, not sent to Telegram or the webhook.
 - *Check all now*, and *Duplicate* in the detail view to create similar checks quickly.
+- **Clear errors**: when a check fails, the detail view shows the full error, a plain explanation of what it may be and what the service answered (the JSON of a health endpoint). **Diagnose** checks name resolution, the port, the certificate and the response step by step, stops where the problem is and says what to check; for a service on the Pi it also tells you if the container using that port is stopped.
 
 **Status page** (optional). With `STATUS_PAGE=true`, `/status` shows a read-only page with the checks marked as public: name, state, uptime, a small history. No login, no addresses. It is still reachable only from `ALLOWED_NETWORKS`.
 
@@ -155,6 +159,8 @@ Everything is set in `.env`. After a change run `docker compose up -d`.
 | `UPDATES_SCAN_HOURS` | `6` | How often to look for updates (`0` = never, only on demand). |
 | `PROJECT_UPDATES` | `true` | `false` removes the button that updates a project. |
 | `BACKUP_DIR` | `data/backups` | Where weekly backups go, as a path inside the container (mount another disk as a volume to use it). |
+| `TWOFA` | `true` | Two-step verification with Telegram (only when the bot is configured). `false` turns it off completely. |
+| `TWOFA_REMEMBER_DAYS` | `90` | How many days a device stays remembered after the code. |
 | `TAILSCALE_SOCKET` | automatic | `tailscaled` socket used to read Serve and Funnel, as a path inside the container. Empty: `/host/run/tailscale/tailscaled.sock`. |
 | `TAILSCALE_SIDECARS` | `true` | Also read Serve and Funnel from `tailscale/tailscale` containers. |
 | `DOCKER_ENABLED` | `true` | `false` turns off container management. |
@@ -192,7 +198,10 @@ All `/api/*` routes need the login cookie, except `/api/login`, `/api/health` an
 
 | Route | Purpose |
 |---|---|
-| `POST /api/login`, `POST /api/logout`, `GET /api/health` | Session, health check |
+| `POST /api/login`, `POST /api/login/verify`, `POST /api/login/resend`, `POST /api/logout`, `GET /api/health` | Session (with the Telegram code when two-step verification is on), health check |
+| `GET /api/devices`, `DELETE /api/devices/{id}` | Remembered devices, revoke |
+| `GET /api/layout`, `PUT /api/layout`, `DELETE /api/layout/{page}` | Page layout (order, 2x1 size, hidden cards) |
+| `POST /api/checks/{id}/diagnose` | Step-by-step diagnosis of a check (DNS, connection, certificate, response) |
 | `GET /api/live`, `GET /api/history?range=15m\|1h\|6h\|24h\|7d\|30d`, `GET /api/system` | Metrics, history, device info |
 | `GET /api/processes`, `GET /api/processes/{pid}`, `POST /api/processes/{pid}/signal` | Processes |
 | `GET /api/containers`, `POST /api/containers/{name}/{start\|stop\|restart\|remove}`, `POST /api/containers-bulk` (start, stop, restart, remove) | Containers |
@@ -226,7 +235,7 @@ Python 3.11 or newer, any OS:
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check . && pytest                       # 123 tests, no Pi or Docker needed
+ruff check . && pytest                       # 137 tests, no Pi or Docker needed
 
 DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # sample data + fake Docker
 ```
@@ -234,7 +243,7 @@ DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # samp
 The frontend is plain JavaScript with no build step. See [CONTRIBUTING.md](CONTRIBUTING.md). Layout:
 
 ```
-app/            main.py (routes), collector.py, episodes.py, scheduler.py, updates.py, report.py, backup.py, monitor.py, alerts.py, docker_api.py, system.py, ports.py,
+app/            main.py (routes), collector.py, episodes.py, twofa.py, scheduler.py, updates.py, report.py, backup.py, monitor.py, alerts.py, docker_api.py, system.py, ports.py,
                 db.py, auth.py, netguard.py, config.py, static/ (HTML, CSS, JS, vendored Chart.js and font)
 tests/          pytest suite, fake Docker, dev server with sample data
 .github/        CI (tests, lint, multi-arch image build), release workflow, issue and PR templates
@@ -256,6 +265,7 @@ tests/          pytest suite, fake Docker, dev server with sample data
 - **Login works on Tailscale but not on the LAN (or the reverse).** With `COOKIE_SECURE=true` the browser only keeps the cookie over HTTPS, so plain `http://` addresses fail to log in. Use the HTTPS address or set `COOKIE_SECURE=false`.
 - **Update… fails at `git pull`.** The log says why: usually local changes in the folder (`git status` on the Pi), or a private HTTPS repository without stored credentials (use the SSH URL with the folder owner's key).
 - **Restore a backup.** `docker compose down`, `gunzip -c data/backups/raspberry-YYYYMMDD-HHMM.db.gz > data/metrics.db`, `docker compose up -d`.
+- **The Telegram code does not arrive.** Check `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` ("Invia prova Telegram" in System). To get in meanwhile: `TWOFA=false` in `.env`, then `docker compose up -d`.
 - **Forgot the password.** Change `DASH_PASSWORD` in `.env`, `docker compose up -d`.
 
 ## Known limits

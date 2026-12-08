@@ -201,5 +201,17 @@ db.set_setting(ports.USER_KEY, {
 })
 db.add_check("Dashboard via Tailscale", "http", "https://raspberrypi.tail1234.ts.net", 60, {"group": "pi-dashboard"})
 
+# ---- verifica in due passaggi: con DEV_2FA=1 un finto bot Telegram scrive i messaggi in data/telegram.txt
+if os.environ.get("DEV_2FA"):
+    from app import alerts  # noqa: E402
+
+    def _fake_tg(text):
+        with open(config.DATA_DIR / "telegram.txt", "a", encoding="utf-8") as f:
+            f.write(text + "\n---\n")
+
+    alerts.telegram_enabled = lambda: True
+    alerts.send_telegram_sync = _fake_tg
+    alerts.send_telegram = _fake_tg
+
 import uvicorn  # noqa: E402
 uvicorn.run("app.main:app", host="127.0.0.1", port=int(os.environ.get("PORT", "8099")), log_level="warning")

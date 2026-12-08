@@ -1,5 +1,7 @@
 import logging
 import os
+import re
+import secrets
 import tempfile
 import time
 from contextlib import asynccontextmanager
@@ -12,9 +14,9 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, alerts, auth, backup, config, db, docker_api, netguard, ports, report, system, updates
+from . import __version__, alerts, auth, backup, config, db, docker_api, netguard, ports, report, system, twofa, updates
 from .collector import collector
-from .monitor import MAX_CHECKS, MAX_PAUSE, monitor, paused, validate_check, validate_options
+from .monitor import MAX_CHECKS, MAX_PAUSE, diagnose, hint_for, monitor, paused, validate_check, validate_options
 from .scheduler import next_runs, scheduler
 
 log = logging.getLogger("pi-dashboard")
@@ -24,7 +26,9 @@ RANGES = {"15m": 900, "1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400,
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    auth.init(config.ensure_runtime())
+    secret = config.ensure_runtime()
+    auth.init(secret)
+    twofa.init(secret)
     db.init()
     db.add_event("info", "system", "Dashboard avviata")
     collector.start()
@@ -87,6 +91,11 @@ class LoginIn(BaseModel):
     password: str
 
 
+def _session(response: Response, device: str) -> None:
+    response.set_cookie(auth.COOKIE, auth.make_token(device), max_age=config.SESSION_HOURS * 3600,
+                        httponly=True, samesite="strict", secure=config.COOKIE_SECURE)
+
+
 @app.post("/api/login")
 def login(body: LoginIn, request: Request, response: Response):
     ip = request.client.host if request.client else "?"
@@ -97,8 +106,88 @@ def login(body: LoginIn, request: Request, response: Response):
         db.add_event("warn", "auth", f"Tentativo di accesso fallito da {ip}")
         raise HTTPException(401, "Password errata")
     auth.clear_fails(ip)
-    response.set_cookie(auth.COOKIE, auth.make_token(), max_age=config.SESSION_HOURS * 3600,
-                        httponly=True, samesite="strict", secure=config.COOKIE_SECURE)
+    if not twofa.active():
+        _session(response, "-")
+        return {"ok": True}
+    dev = twofa.device_from_cookie(request.cookies.get(twofa.DEVICE_COOKIE))
+    if dev:                                         # dispositivo già ricordato: basta la password
+        db.device_touch(dev["id"], int(time.time()), ip)
+        _session(response, dev["id"])
+        return {"ok": True}
+    try:
+        ch = twofa.start(ip, request.headers.get("user-agent", ""))
+    except RuntimeError as e:
+        raise HTTPException(503, f"Non riesco a mandare il codice su Telegram: {e}. "
+                                 "Per entrare senza codice metti TWOFA=false nel .env e riavvia la dashboard.") from None
+    return {"ok": False, "twofa": True, "challenge": ch, "ttl": twofa.CODE_TTL, "remember_days": twofa.remember_days()}
+
+
+class VerifyIn(BaseModel):
+    challenge: str
+    code: str
+    remember: bool = True
+
+
+@app.post("/api/login/verify")
+def login_verify(body: VerifyIn, request: Request, response: Response):
+    ip = request.client.host if request.client else "?"
+    if auth.too_many_fails(ip):
+        raise HTTPException(429, "Troppi tentativi. Riprova tra qualche minuto.")
+    try:
+        p = twofa.verify(body.challenge, body.code)
+    except LookupError as e:
+        raise HTTPException(410, str(e)) from None
+    except ValueError as e:
+        auth.record_fail(ip)
+        db.add_event("warn", "auth", f"Codice di accesso sbagliato da {ip}")
+        raise HTTPException(401, str(e)) from None
+    auth.clear_fails(ip)
+    if body.remember:
+        dev = twofa.remember(p["name"], ip)
+        response.set_cookie(twofa.DEVICE_COOKIE, twofa.device_cookie(dev), max_age=twofa.remember_days() * 86400,
+                            httponly=True, samesite="strict", secure=config.COOKIE_SECURE)
+        _session(response, dev)
+        what = f"ricordato per {twofa.remember_days()} giorni"
+    else:
+        _session(response, "s~" + secrets.token_urlsafe(8))
+        what = "solo per questa sessione"
+    msg = f"Nuovo dispositivo autorizzato con il codice Telegram: {p['name']}, IP {ip} ({what})"
+    db.add_event("info", "auth", msg)
+    alerts.send_telegram(f"✅ Raspberry: {msg}")
+    return {"ok": True}
+
+
+class ResendIn(BaseModel):
+    challenge: str
+
+
+@app.post("/api/login/resend")
+def login_resend(body: ResendIn):
+    try:
+        twofa.resend(body.challenge)
+    except (LookupError, PermissionError) as e:
+        raise HTTPException(410, str(e)) from None
+    except RuntimeError as e:
+        raise HTTPException(503, f"Non riesco a mandare il codice su Telegram: {e}") from None
+    return {"ok": True}
+
+
+# ---- dispositivi ricordati
+@app.get("/api/devices", dependencies=api_dep)
+def devices_list(request: Request):
+    current = auth.token_device(request.cookies.get(auth.COOKIE))
+    return {"active": twofa.active(), "available": twofa.available(), "env": config.TWOFA,
+            "telegram": alerts.telegram_enabled(), "setting": bool(alerts.load_settings().get("twofa", True)),
+            "days": twofa.remember_days(), "current": current,
+            "devices": [{**d, "current": d["id"] == current} for d in db.device_list()]}
+
+
+@app.delete("/api/devices/{dev_id}", dependencies=api_dep)
+def devices_revoke(dev_id: str):
+    d = db.device_get(dev_id)
+    if not d or not db.device_delete(dev_id):
+        raise HTTPException(404, "Dispositivo non trovato")
+    db.add_event("info", "auth", f"Dispositivo revocato dalla dashboard: {d['name']}")
     return {"ok": True}
 
 
@@ -343,6 +432,7 @@ def updates_scan():
 
 
 class UpdateIn(BaseModel):
+    action: str = "full"
     git: bool = True
     images: bool = True
     build: bool = True
@@ -351,7 +441,7 @@ class UpdateIn(BaseModel):
 @app.post("/api/updates/projects/{name}", dependencies=api_dep)
 def updates_start(name: str, body: UpdateIn):
     try:
-        job = updates.start_update(name, body.git, body.images, body.build)
+        job = updates.start_action(name, body.action, body.git, body.images, body.build)
     except docker_api.DockerUnavailable as e:
         raise HTTPException(503, str(e)) from None
     except LookupError as e:
@@ -359,6 +449,8 @@ def updates_start(name: str, body: UpdateIn):
     except PermissionError as e:
         raise HTTPException(403, str(e)) from None
     except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except updates.Busy as e:
         raise HTTPException(409, str(e)) from None
     except RuntimeError as e:
         log.warning("Aggiornamento di %s non avviato: %s", name, e)
@@ -466,6 +558,7 @@ def _check_out(c: dict, now: int) -> dict:
         ok = None
     return {**c, "enabled": bool(c["enabled"]), "ok": ok, "paused": paused(c, now),
             "ms": st.get("ms", last.get("ms")), "err": st.get("err", last.get("err")), "slow": bool(st.get("slow")),
+            "hint": hint_for(st.get("err", last.get("err"))) if ok is False else None, "detail": st.get("detail"),
             "last": st.get("ts", last.get("ts")), "down": bool(st.get("down")), "cert_days": st.get("cert_days"),
             "uptime24h": db.check_uptime(c["id"], now - 86400), "uptime7d": db.check_uptime(c["id"], now - 7 * 86400),
             "history": [{"ts": r["ts"], "ok": bool(r["ok"]), "ms": r["ms"]} for r in hist]}
@@ -552,6 +645,15 @@ def checks_run(check_id: int):
         raise HTTPException(404, "Controllo non trovato")
     monitor.run_now(check_id)
     return {"ok": True}
+
+
+@app.post("/api/checks/{check_id}/diagnose", dependencies=api_dep)
+def checks_diagnose(check_id: int):
+    """Diagnosi passo per passo (nome, connessione, certificato, risposta) per capire perché non risponde."""
+    c = next((c for c in db.list_checks() if c["id"] == check_id), None)
+    if not c:
+        raise HTTPException(404, "Controllo non trovato")
+    return diagnose(c)
 
 
 @app.post("/api/checks-run", dependencies=api_dep)
@@ -650,6 +752,50 @@ def power(body: PowerIn):
     db.add_event("warn", "power", f"{label} del Raspberry richiesto dalla dashboard")
     _docker_guard(docker_api.reboot_host, body.action)
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ personalizzazione delle pagine (uguale su ogni dispositivo)
+LAYOUT_PAGES = ("panoramica", "storico", "monitor")
+_LAYOUT_ID = re.compile(r"[^\x00-\x1f<>\"]{1,100}")      # anche i nomi dei progetti, con spazi e accenti
+
+
+class LayoutIn(BaseModel):
+    page: str
+    order: list[str] = []
+    size: dict[str, int] = {}
+    hidden: list[str] = []
+    options: dict[str, bool] = {}
+
+
+@app.get("/api/layout", dependencies=api_dep)
+def layout_get():
+    return db.get_setting("layout", {}) or {}
+
+
+@app.put("/api/layout", dependencies=api_dep)
+def layout_put(body: LayoutIn):
+    """Ordine delle schede, grandezza (1 = normale, 2 = larga) e schede nascoste di una pagina. Vuoto = predefinito."""
+    if body.page not in LAYOUT_PAGES:
+        raise HTTPException(400, "Pagina non valida")
+    ids = body.order + body.hidden + list(body.size)
+    if len(body.order) > 300 or len(body.hidden) > 300 or len(body.size) > 300 or not all(_LAYOUT_ID.fullmatch(i) for i in ids):
+        raise HTTPException(400, "Disposizione non valida")
+    if any(v not in (1, 2) for v in body.size.values()) or len(body.options) > 10:
+        raise HTTPException(400, "Disposizione non valida")
+    lay = db.get_setting("layout", {}) or {}
+    lay[body.page] = {"order": list(dict.fromkeys(body.order)), "size": dict(body.size),
+                      "hidden": list(dict.fromkeys(body.hidden)),
+                      "options": {k: bool(v) for k, v in body.options.items() if _LAYOUT_ID.fullmatch(k)}}
+    db.set_setting("layout", lay)
+    return lay
+
+
+@app.delete("/api/layout/{page}", dependencies=api_dep)
+def layout_reset(page: str):
+    lay = db.get_setting("layout", {}) or {}
+    lay.pop(page, None)
+    db.set_setting("layout", lay)
+    return lay
 
 
 # ------------------------------------------------------------------ impostazioni / eventi

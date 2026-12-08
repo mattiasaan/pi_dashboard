@@ -16,6 +16,7 @@ METRIC_COLS = [
 CHECK_RETENTION_DAYS = 7
 INCIDENT_RETENTION_DAYS = 90
 EPISODE_RETENTION_DAYS = 90
+JOB_RETENTION_DAYS = 90         # azioni sui progetti (aggiornamenti), con il loro log
 CTR_RAW_HOURS = 48              # CPU e memoria dei container ogni minuto; poi solo le medie orarie
 
 _lock = threading.RLock()
@@ -52,6 +53,13 @@ def _create(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS ctr_1h (ts INTEGER NOT NULL, name TEXT NOT NULL, cpu REAL, cpu_max REAL, mem REAL,
             mem_max REAL, PRIMARY KEY (name, ts));
         CREATE INDEX IF NOT EXISTS idx_ctr_1h_ts ON ctr_1h(ts);
+        CREATE TABLE IF NOT EXISTS devices (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, ip TEXT, created INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+            expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS jobs (
+            name TEXT PRIMARY KEY, project TEXT NOT NULL, action TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER,
+            ok INTEGER, exit_code INTEGER, log TEXT NOT NULL DEFAULT '');
+        CREATE INDEX IF NOT EXISTS idx_jobs_started ON jobs(started);
     """)
     # migrazioni: colonne aggiunte dopo la prima versione
     for table in ("metrics_raw", "metrics_1m"):
@@ -118,6 +126,9 @@ def prune(now: int | None = None) -> None:
         c.execute("DELETE FROM episodes WHERE end IS NOT NULL AND end < ?", (now - EPISODE_RETENTION_DAYS * 86400,))
         c.execute("DELETE FROM ctr_raw WHERE ts < ?", (now - CTR_RAW_HOURS * 3600,))
         c.execute("DELETE FROM ctr_1h WHERE ts < ?", (now - config.RETENTION_DAYS * 86400,))
+        c.execute("DELETE FROM devices WHERE expires < ?", (now,))
+        c.execute("DELETE FROM jobs WHERE started < ? AND name NOT IN (SELECT name FROM jobs ORDER BY started DESC LIMIT 50)",
+                  (now - JOB_RETENTION_DAYS * 86400,))
         c.commit()
 
 
@@ -488,3 +499,73 @@ def period_stats(since: int, until: int) -> dict:
         inc = [dict(r) for r in c.execute("SELECT check_id, start, end, err FROM incidents WHERE start < ? AND "
                                           "(end IS NULL OR end >= ?)", (until, since))]
     return {"metrics": dict(m), "events": ev, "incidents": inc}
+
+
+# ---------------------------------------------------------------- dispositivi ricordati (verifica in due passaggi)
+def device_add(dev_id: str, name: str, ip: str, now: int, expires: int) -> None:
+    with _lock:
+        c = _c()
+        c.execute("INSERT OR REPLACE INTO devices (id, name, ip, created, last_seen, expires) VALUES (?,?,?,?,?,?)",
+                  (dev_id, name, ip, now, now, expires))
+        c.commit()
+
+
+def device_get(dev_id: str) -> dict | None:
+    with _lock:
+        r = _c().execute("SELECT * FROM devices WHERE id=?", (dev_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def device_touch(dev_id: str, now: int, ip: str | None = None) -> None:
+    with _lock:
+        c = _c()
+        c.execute("UPDATE devices SET last_seen=?, ip=COALESCE(?, ip) WHERE id=?", (now, ip, dev_id))
+        c.commit()
+
+
+def device_list() -> list[dict]:
+    with _lock:
+        return [dict(r) for r in _c().execute("SELECT * FROM devices ORDER BY last_seen DESC").fetchall()]
+
+
+def device_delete(dev_id: str) -> bool:
+    with _lock:
+        c = _c()
+        n = c.execute("DELETE FROM devices WHERE id=?", (dev_id,)).rowcount
+        c.commit()
+    return n > 0
+
+
+# ---------------------------------------------------------------- azioni sui progetti (aggiornamenti) e il loro log
+def job_save(rec: dict) -> None:
+    with _lock:
+        c = _c()
+        c.execute("INSERT OR REPLACE INTO jobs (name, project, action, started, ended, ok, exit_code, log) VALUES (?,?,?,?,?,?,?,?)",
+                  (rec["name"], rec["project"], rec.get("action", "full"), rec["started"], rec.get("ended"),
+                   None if rec.get("ok") is None else int(bool(rec["ok"])), rec.get("exit_code"), rec.get("log", "")))
+        c.commit()
+
+
+def _job_row(r, with_log: bool) -> dict:
+    d = dict(r)
+    d["ok"] = None if d["ok"] is None else bool(d["ok"])
+    if not with_log:
+        d.pop("log", None)
+    return d
+
+
+def jobs_list(project: str | None = None, limit: int = 100) -> list[dict]:
+    q, args = "SELECT * FROM jobs", []
+    if project is not None:
+        q += " WHERE project = ?"
+        args.append(project)
+    q += " ORDER BY started DESC LIMIT ?"
+    args.append(limit)
+    with _lock:
+        return [_job_row(r, False) for r in _c().execute(q, args).fetchall()]
+
+
+def job_get(name: str) -> dict | None:
+    with _lock:
+        r = _c().execute("SELECT * FROM jobs WHERE name=?", (name,)).fetchone()
+    return _job_row(r, True) if r else None
