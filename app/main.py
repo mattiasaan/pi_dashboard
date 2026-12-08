@@ -14,7 +14,8 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, alerts, auth, backup, config, db, docker_api, netguard, ports, report, system, twofa, updates
+from . import __version__, alerts, auth, backup, config, db, disks, docker_api, netguard, netsec, ports, report, system, twofa, updates
+from .tgbot import bot as tgbot
 from .collector import collector
 from .monitor import MAX_CHECKS, MAX_PAUSE, diagnose, hint_for, monitor, paused, validate_check, validate_options
 from .scheduler import next_runs, scheduler
@@ -34,7 +35,9 @@ async def lifespan(app: FastAPI):
     collector.start()
     monitor.start()
     scheduler.start()
+    tgbot.start()
     yield
+    tgbot.stop()
     scheduler.stop()
     monitor.stop()
     collector.stop()
@@ -530,6 +533,75 @@ def schedule_info():
             "backups": [{**x, "local": _local(x["ts"])} for x in backup.list_backups()],
             "backup_last": {**last_b, "local": _local(last_b["ts"])} if last_b else None, "backup_dir": str(config.BACKUP_DIR),
             "summary_last": {**last_s, "local": _local(last_s["ts"])} if last_s else None}
+
+
+# ------------------------------------------------------------------ sicurezza della rete di casa
+_MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+
+
+@app.get("/api/security", dependencies=api_dep)
+def security_overview():
+    return netsec.overview()
+
+
+@app.post("/api/security/scan", dependencies=api_dep)
+def security_scan():
+    return {"ok": True, "started": netsec.scan_lan_async()}
+
+
+class DeviceIn(BaseModel):
+    label: str | None = None
+    known: bool | None = None
+
+
+@app.put("/api/security/devices/{mac}", dependencies=api_dep)
+def security_device(mac: str, body: DeviceIn):
+    mac = mac.lower()
+    if not _MAC.fullmatch(mac) or (body.label is not None and len(body.label) > 40):
+        raise HTTPException(400, "Dati non validi")
+    if not db.lan_update(mac, known=body.known, label=" ".join(body.label.split()) if body.label is not None else None):
+        raise HTTPException(404, "Dispositivo non trovato")
+    return {"ok": True}
+
+
+@app.delete("/api/security/devices/{mac}", dependencies=api_dep)
+def security_device_forget(mac: str):
+    if not db.lan_delete(mac.lower()):
+        raise HTTPException(404, "Dispositivo non trovato")
+    return {"ok": True}
+
+
+class PortAckIn(BaseModel):
+    key: str
+
+
+@app.post("/api/security/ports/ack", dependencies=api_dep)
+def security_port_ack(body: PortAckIn):
+    return {"ok": True, "message": netsec.port_ack(body.key[:20])}
+
+
+# ------------------------------------------------------------------ dischi: salute e spazio
+@app.get("/api/disks", dependencies=api_dep)
+def disks_overview():
+    return disks.overview()
+
+
+@app.post("/api/disks/smart", dependencies=api_dep)
+def disks_smart():
+    return {"ok": True, "started": disks.smart_async()}
+
+
+@app.post("/api/disks/space", dependencies=api_dep)
+def disks_space():
+    if not config.DOCKER_ENABLED:
+        raise HTTPException(503, "Docker disabilitato")
+    return {"ok": True, "started": disks.space_async(True)}
+
+
+@app.get("/api/telegram", dependencies=api_dep)
+def telegram_status():
+    return {**tgbot.status(), "configured": alerts.telegram_enabled(), "env": config.TELEGRAM_COMMANDS,
+            "setting": bool(alerts.load_settings().get("tg_commands", True))}
 
 
 @app.post("/api/summary/send", dependencies=api_dep)

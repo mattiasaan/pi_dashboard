@@ -648,3 +648,24 @@ pre.up-log { height: auto; min-height: 220px; max-height: 60vh; }
   .g-cards > .chk.span2, .chk-stack.two > .span2 { grid-column: auto; }
 }
 @media (max-width: 699px) { .lay-ctl [data-lay="size"] { display: none; } }
+
+/* ---- sicurezza e dischi ---- */
+.sec-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.lan-tbl td { vertical-align: middle; }
+.lan-tbl tr.bad td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+#sec-set .switch { display: flex; margin-bottom: 6px; }
+.dsk-grid { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
+.dsk { display: grid; gap: 10px; align-content: start; }
+.dsk-top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.dsk-top h2 .sub { font-weight: 400; color: var(--muted); font-size: 13px; }
+.dsk-issues { margin: 0; padding-left: 18px; color: var(--text-2); }
+.dsk-kv { margin: 0; }
+.grow-up { color: var(--warn); }
+.sp-detail td { background: var(--bg); }
+@media (max-width: 999px) { .sec-layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 699px) { .dsk-grid { grid-template-columns: minmax(0, 1fr); } }
+.ssh-users { word-break: break-word; }
+#lan-body .tbl-wrap { overflow-x: auto; }
+@media (max-width: 699px) { .lan-tbl .row-acts > div { flex-wrap: nowrap; } }
+code { overflow-wrap: anywhere; }

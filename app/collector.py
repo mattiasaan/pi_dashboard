@@ -139,7 +139,8 @@ class Collector:
                 if old and old["status"] == "running" and c["status"] != "running":
                     self._on_stopped(name, c, bool(auto.get(name, {}).get("enabled")), notify_on, now)
                 if old and old.get("health") != "unhealthy" and c.get("health") == "unhealthy" and notify_on:
-                    alerts.notify("warn", "container", f"Il container «{name}» risulta non sano (unhealthy)")
+                    alerts.notify("warn", "container", f"Il container «{name}» risulta non sano (unhealthy)",
+                                  actions=[("↻ Riavvia", "restart", name), ("📄 Log", "logs", name)])
         self._ctr_state = current
 
     def _last_attempt(self, name: str) -> float:
@@ -157,9 +158,11 @@ class Collector:
         if not auto:
             if notify_on:
                 if c["exit_code"] or c.get("oom_killed"):
-                    alerts.notify("crit", "container", f"Il container «{name}» si è fermato ({why})")
+                    alerts.notify("crit", "container", f"Il container «{name}» si è fermato ({why})",
+                                  actions=[("▶ Avvia", "start", name), ("📄 Log", "logs", name)])
                 else:
-                    alerts.notify("warn", "container", f"Il container «{name}» non è più in esecuzione")
+                    alerts.notify("warn", "container", f"Il container «{name}» non è più in esecuzione",
+                                  actions=[("▶ Avvia", "start", name), ("📄 Log", "logs", name)])
             return
         recent = [t for t in self._restarts.get(name, []) if now - t < AUTORESTART_WINDOW]
         if len(recent) >= AUTORESTART_MAX:

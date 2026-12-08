@@ -85,7 +85,7 @@ def test_collector_writes_samples_and_minute_rollup(fresh_db, monkeypatch):
 # ---------------------------------------------------------------- allarmi
 class Sink:
     def __init__(self): self.events = []
-    def __call__(self, level, kind, msg, ts=None): self.events.append((level, msg))
+    def __call__(self, level, kind, msg, ts=None, **kw): self.events.append((level, msg))
 
 
 def _engine(**over):

@@ -84,6 +84,11 @@ BACKUP_DIR = Path(os.environ.get("BACKUP_DIR", "") or DATA_DIR / "backups").reso
 TWOFA = os.environ.get("TWOFA", "true").lower() == "true"
 TWOFA_REMEMBER_DAYS = max(1, _int("TWOFA_REMEMBER_DAYS", 90))       # per quanti giorni un dispositivo resta ricordato
 
+# Bot Telegram interattivo (comandi e pulsanti sotto gli avvisi). Risponde solo a TELEGRAM_CHAT_ID; se quella chat è
+# un gruppo, solo agli utenti (id numerici) in TELEGRAM_ADMINS, separati da virgola.
+TELEGRAM_COMMANDS = os.environ.get("TELEGRAM_COMMANDS", "true").lower() == "true"
+TELEGRAM_ADMINS = os.environ.get("TELEGRAM_ADMINS", "")
+
 
 def _write_private(path: Path, text: str) -> None:
     """Crea il file già con permessi 0600 (nessun istante in cui è leggibile da altri)."""

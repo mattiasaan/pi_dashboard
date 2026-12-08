@@ -262,6 +262,51 @@ def run_host_job(kind: str, target: str, script: str, labels: dict | None = None
     return name
 
 
+def run_image_job(kind: str, target: str, argv: list[str]) -> str:
+    """Come run_host_job, ma il comando gira nell'immagine della dashboard (non sull'host), con accesso ai dischi:
+    serve a smartctl, che è nell'immagine e legge i dischi del Raspberry."""
+    now = int(time.time())
+    name = f"pidash-{kind}-{target}-{now}"[:63]
+    try:
+        client().containers.run(config.SELF_IMAGE, argv, privileged=True, detach=True, entrypoint="", name=name,
+                                labels={JOB_LABEL: kind, "pi-dashboard.target": target, "pi-dashboard.started": str(now)})
+    except DockerException as e:
+        raise RuntimeError(getattr(e, "explanation", None) or str(e)) from e
+    return name
+
+
+def space_details() -> dict:
+    """Spazio per container (strato scrivibile), immagine e volume, più i volumi e le cartelle che ogni container usa."""
+    cl = client()
+    try:
+        df = cl.df()
+        containers = cl.containers.list(all=True)
+    except DockerException as e:
+        raise DockerUnavailable(str(e)) from e
+    rw = {c["Id"]: c.get("SizeRw") for c in df.get("Containers") or []}
+    images = {i["Id"]: max(i.get("Size") or 0, 0) for i in df.get("Images") or []}
+    used: dict[str, list[str]] = {}
+    out = []
+    for c in containers:
+        lb = c.labels or {}
+        if lb.get(JOB_LABEL):
+            continue
+        mounts = c.attrs.get("Mounts") or []
+        vols = [m["Name"] for m in mounts if m.get("Type") == "volume" and m.get("Name")]
+        binds = [m["Source"] for m in mounts if m.get("Type") == "bind" and m.get("Source")]
+        for v in vols:
+            used.setdefault(v, []).append(c.name)
+        out.append({"name": c.name, "project": lb.get("com.docker.compose.project"), "image": (c.attrs.get("Config") or {}).get("Image"),
+                    "image_id": c.attrs.get("Image") or "", "rw": rw.get(c.id), "volumes": vols, "binds": binds})
+    vols = []
+    for v in df.get("Volumes") or []:
+        size = (v.get("UsageData") or {}).get("Size")
+        vols.append({"name": v["Name"], "size": size if isinstance(size, int) and size >= 0 else None,
+                     "used_by": used.get(v["Name"], []), "mountpoint": v.get("Mountpoint")})
+    cache = sum(max(b.get("Size") or 0, 0) for b in df.get("BuildCache") or [])
+    return {"containers": out, "volumes": vols, "images": images, "build_cache": cache}
+
+
 def host_jobs(kind: str | None = None) -> list[dict]:
     try:
         lst = client().containers.list(all=True, filters={"label": JOB_LABEL})

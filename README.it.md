@@ -41,6 +41,12 @@ Dashboard web scura e minimale per controllare un Raspberry Pi dal browser, in u
 
 **Avvisi**: temperatura, CPU, memoria, disco, sotto-tensione, throttling, container che si fermano o diventano "unhealthy", controlli del Monitor che non rispondono o diventano lenti. In dashboard, su Telegram e/o su un webhook (ntfy, Discord, Slack, Home Assistant). Scattano solo se la condizione dura abbastanza e segnalano anche il rientro.
 
+**Bot Telegram**: oltre agli avvisi, il bot risponde ai comandi `/stato`, `/container`, `/monitor`, `/aggiornamenti`, `/sicurezza`, `/dischi`, `/log nome`, `/riepilogo`, `/backup`, `/avvia`, `/riavvia` e `/ferma nome`. Sotto gli avvisi ci sono i pulsanti per agire subito: avvia o riavvia il container, apri il log, controlla di nuovo, fai la diagnosi, metti in manutenzione per un'ora, aggiorna il progetto. Ferma, riavvia e aggiorna chiedono conferma; riavvio e spegnimento del Raspberry restano solo nella dashboard. Risponde solo alla tua chat (in un gruppo solo a chi è in `TELEGRAM_ADMINS`) e ogni azione finisce negli Eventi. Non serve aprire porte: legge Telegram con il long polling.
+
+**Sicurezza** (pagina a parte): accessi SSH riusciti e tentativi falliti (dai registri del Raspberry: `auth.log`, oppure `btmp` e `wtmp`/`wtmpdb`), porte aperte verso la rete e dispositivi nella rete di casa (una ricerca leggera ogni 15 minuti; nome, IP, MAC, prima e ultima volta, nomi tuoi). Avvisi, anche su Telegram, per un accesso SSH riuscito da un indirizzo mai visto, per 10 tentativi falliti in 15 minuti, per una porta nuova aperta verso la rete e per un dispositivo nuovo, con il pulsante «Lo conosco».
+
+**Dischi** (pagina a parte): salute di HDD e SSD con i dati SMART letti una volta al giorno (settori sostituiti o illeggibili, errori del cavo USB, temperatura, ore di accensione, usura degli SSD; un disco a riposo non viene svegliato), dati della scheda SD, quanto scrive ogni disco al giorno, avviso se un disco passa in sola lettura o ha errori del filesystem. E chi occupa lo spazio: per progetto, file dei container, volumi, cartelle montate e immagini, con la crescita nell'ultima settimana e i volumi che nessuno usa.
+
 **Accesso**: password e, se il bot Telegram è configurato, **verifica in due passaggi**: la prima volta che entri da un dispositivo nuovo arriva un codice su Telegram; poi il dispositivo resta ricordato per 90 giorni (`TWOFA_REMEMBER_DAYS`). In **Sistema** vedi i dispositivi ricordati e puoi revocarli (escono subito).
 
 **Ogni schermo**: telefono (barra in basso), tablet (barra laterale con icone), computer (barra laterale completa). Installabile come app (serve HTTPS).
@@ -196,6 +202,8 @@ Tutto nel file `.env`. Dopo ogni modifica: `docker compose up -d`.
 | `BACKUP_DIR` | `data/backups` | Dove salvare i backup settimanali, come percorso nel container (per un altro disco montalo come volume). |
 | `TWOFA` | `true` | Verifica in due passaggi con Telegram (solo con il bot configurato). `false` la spegne del tutto. |
 | `TWOFA_REMEMBER_DAYS` | `90` | Per quanti giorni un dispositivo resta ricordato dopo il codice. |
+| `TELEGRAM_COMMANDS` | `true` | Comandi e pulsanti dal bot Telegram. `false` lascia solo gli avvisi. |
+| `TELEGRAM_ADMINS` | vuota | Se `TELEGRAM_CHAT_ID` è un gruppo: gli id numerici di chi può dare comandi, separati da virgola. |
 | `TAILSCALE_SOCKET` | automatico | Socket di `tailscaled` da cui leggere Serve e Funnel, come percorso dentro il container. Vuoto: `/host/run/tailscale/tailscaled.sock`. |
 | `TAILSCALE_SIDECARS` | `true` | Legge Serve e Funnel anche dai container `tailscale/tailscale`. |
 | `DOCKER_ENABLED` | `true` | `false` disattiva la gestione dei container. |
@@ -237,7 +245,7 @@ Python 3.11 o superiore, qualsiasi sistema:
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check . && pytest                       # 146 test, senza Pi né Docker
+ruff check . && pytest                       # 161 test, senza Pi né Docker
 DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # dati di esempio e Docker simulato
 ```
 
@@ -262,6 +270,8 @@ Il frontend è JavaScript semplice, senza build. Vedi [CONTRIBUTING.md](CONTRIBU
 - **«Aggiorna…» fallisce su `git pull`.** Il log dice perché. Di solito: modifiche locali nella cartella (`git status` sul Pi), oppure un repository privato via HTTPS senza credenziali salvate: usa l'indirizzo SSH (`git@github.com:...`) con la chiave del proprietario della cartella.
 - **Non vedo «Aggiorna…» su un progetto.** Serve un progetto Docker Compose con la sua cartella sul Pi: i container avviati con `docker run` si aggiornano a mano. Il motivo è scritto nella finestra del progetto.
 - **Ripristinare un backup.** `docker compose down`, `gunzip -c data/backups/raspberry-AAAAMMGG-HHMM.db.gz > data/metrics.db`, `docker compose up -d`.
+- **Il bot non risponde ai comandi.** In Sistema → «Bot Telegram» c'è il motivo. Il caso tipico: lo stesso bot è usato da un altro programma o ha un webhook impostato (Telegram consegna i messaggi a uno solo). Usa un bot dedicato alla dashboard.
+- **In Dischi la salute dell'HDD non c'è.** Serve l'immagine nuova della dashboard (contiene `smartctl`): «Aggiorna tutto» sul progetto pi-dashboard, oppure `docker compose up -d --build`. Alcuni adattatori USB non lasciano passare i dati SMART.
 - **Non mi arriva il codice su Telegram.** Controlla `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` (con «Invia prova Telegram» in Sistema). Per entrare intanto: `TWOFA=false` nel `.env` e `docker compose up -d`.
 - **Ho dimenticato la password.** Cambia `DASH_PASSWORD` nel `.env` e `docker compose up -d`. Dopo 5 errori il login si blocca 5 minuti (o riavvia il container).
 - **Uso troppo la SD?** Le scritture sono poche; aumenta `SAMPLE_INTERVAL` (per esempio `30`) per ridurle.

@@ -18,6 +18,8 @@ LABEL org.opencontainers.image.title="Pi Dashboard" \
       org.opencontainers.image.description="Dashboard web per Raspberry Pi: metriche, container Docker, monitor di raggiungibilità" \
       org.opencontainers.image.licenses="MIT"
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PATH=/opt/venv/bin:$PATH
+# smartctl: salute di HDD e SSD (pagina Dischi). Gira solo in un container temporaneo, una volta al giorno.
+RUN apt-get update && apt-get install -y --no-install-recommends smartmontools && rm -rf /var/lib/apt/lists/*
 WORKDIR /srv
 COPY --from=build /opt/venv /opt/venv
 COPY app ./app

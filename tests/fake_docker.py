@@ -202,13 +202,30 @@ def install(monkeypatch=None):
             lines = lines[:max(1, int(len(lines) * min(1, (_t.time() - j["t0"]) / j["secs"])))]
         return "\n".join(lines[-tail:])
 
+    def run_image_job(kind, target, argv):
+        return run_host_job(kind, target, " ".join(argv))
+
+    def space_details():
+        GB = 1024 ** 3
+        ctrs = []
+        for c in STATE["containers"]:
+            vols = [f"{c['project']}_data"] if c["project"] == "immich" and c["service"] == "database" else []
+            binds = ["/home/pi/immich/library"] if c["service"] == "immich-server" else ["/home/pi/pi-dashboard/data"] if c["is_self"] else []
+            ctrs.append({"name": c["name"], "project": c["project"], "image": c["image"], "image_id": "sha256:" + c["id"],
+                         "rw": int(0.02 * GB) if c["status"] == "running" else int(0.001 * GB), "volumes": vols, "binds": binds})
+        vols = [{"name": "immich_data", "size": int(2.4 * GB), "used_by": ["immich_postgres"], "mountpoint": "/var/lib/docker/volumes/immich_data/_data"},
+                {"name": "vecchio_db", "size": int(0.8 * GB), "used_by": [], "mountpoint": "/var/lib/docker/volumes/vecchio_db/_data"}]
+        imgs = {"sha256:" + c["id"]: int(0.4 * GB) for c in STATE["containers"]}
+        return {"containers": ctrs, "volumes": vols, "images": imgs, "build_cache": int(0.6 * GB)}
+
     def remove_job(name):
         STATE["jobs"][:] = [j for j in STATE["jobs"] if j["name"] != name]
 
     patches = dict(list_containers=list_containers, action=action, logs=logs, reboot_host=reboot_host,
                    details=details, usage=usage, prune=prune, port_bindings=port_bindings, exec_json=exec_json,
                    compose_projects=compose_projects, registry_digest=registry_digest, run_host_job=run_host_job,
-                   host_jobs=host_jobs, job_logs=job_logs, remove_job=remove_job)
+                   host_jobs=host_jobs, job_logs=job_logs, remove_job=remove_job, run_image_job=run_image_job,
+                   space_details=space_details)
     for k, v in patches.items():
         if monkeypatch:
             monkeypatch.setattr(docker_api, k, v)

@@ -101,8 +101,8 @@ const S = {
 };
 const WINDOW = 300; // secondi mostrati nei grafici live e nelle sparkline
 const MAX_LIVE = 400;
-const TABS = ['panoramica', 'storico', 'processi', 'container', 'aggiornamenti', 'porte', 'monitor', 'sistema', 'eventi', 'schermo'];
-const MORE_TABS = ['aggiornamenti', 'porte', 'monitor', 'sistema', 'eventi', 'schermo'];
+const TABS = ['panoramica', 'storico', 'processi', 'container', 'aggiornamenti', 'porte', 'monitor', 'sicurezza', 'dischi', 'sistema', 'eventi', 'schermo'];
+const MORE_TABS = ['aggiornamenti', 'porte', 'monitor', 'sicurezza', 'dischi', 'sistema', 'eventi', 'schermo'];
 
 // ------------------------------------------------------------------ grafici
 const C = { s1: '#3987e5', s2: '#d95926', s3: '#199e70', s4: '#c98500', s7: '#9085e9', grid: '#2c2c2a', axis: '#383835', muted: '#94938a' };
@@ -1970,7 +1970,7 @@ async function loadEvents() {
   const kind = $('#ev-kind').value;
   const d = await api(`/api/events?limit=300${evLevel ? '&level=' + evLevel : ''}${kind ? '&kind=' + kind : ''}`);
   const L = { crit: ['crit', 'Critico'], warn: ['warn', 'Avviso'], info: ['off', 'Info'] };
-  const K = { alert: 'Soglie', container: 'Container', process: 'Processi', power: 'Alimentazione', auth: 'Accessi', system: 'Sistema', monitor: 'Monitor', load: 'Carico', update: 'Aggiornamenti', summary: 'Riepilogo' };
+  const K = { alert: 'Soglie', container: 'Container', process: 'Processi', power: 'Alimentazione', auth: 'Accessi', system: 'Sistema', monitor: 'Monitor', load: 'Carico', update: 'Aggiornamenti', summary: 'Riepilogo', security: 'Sicurezza', disk: 'Dischi', telegram: 'Telegram' };
   $('#ev-body').innerHTML = d.events.length ? d.events.map((e) => `<tr><td>${fmtTime(e.ts, true)}</td><td>${status(...(L[e.level] || ['off', e.level]))}</td><td class="hide-sm">${esc(K[e.kind] || e.kind)}</td><td class="wrap">${esc(e.message)}</td></tr>`).join('')
     : `<tr><td colspan="4" class="empty">${evLevel || kind ? 'Nessun evento con questo filtro.' : 'Nessun evento registrato.'}</td></tr>`;
 }
@@ -2319,6 +2319,170 @@ async function runAction(name, action) {
   } catch (e) { toast(e.message, true); }
 }
 
+// ------------------------------------------------------------------ sicurezza della rete di casa
+const SEC = { data: null };
+const scopeName = (sc) => (sc.includes('all') ? 'tutte le reti' : sc.map((x) => ({ lan: 'rete di casa', tailscale: 'Tailscale' }[x] || x)).join(' e '));
+
+async function loadSecurity() {
+  try { SEC.data = await api('/api/security'); } catch (e) { $('#ssh-body').innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+  renderSecurity();
+}
+
+function secBadge() {
+  const d = SEC.data; if (!d) return;
+  const n = d.devices.filter((x) => !x.known).length + d.ports.filter((p) => p.new).length;
+  for (const el of [$('#nav-sec'), $('#more-sec')]) { el.textContent = n ? String(n) : ''; el.classList.toggle('bad', n > 0); }
+}
+
+function renderSecurity() {
+  const d = SEC.data; secBadge();
+  if (S.tab !== 'sicurezza' || !d) return;
+  const newDev = d.devices.filter((x) => !x.known), online = d.devices.filter((x) => x.online).length, newPorts = d.ports.filter((p) => p.new);
+  const last = d.ssh.ok[0];
+  const tile = (lab, val, sub, st = '') => `<div class="panel tile"><div class="lab"><span>${lab}</span>${st}</div><div class="val">${val}</div><div class="sub">${sub}</div></div>`;
+  $('#sec-sum').innerHTML = tile('SSH falliti, 24 ore', n0.format(d.ssh.failed_24h), `${n0.format(d.ssh.failed_7d)} negli ultimi 7 giorni`, d.ssh.failed_24h >= 10 ? status('warn', '') : '')
+    + tile('Ultimo accesso SSH', last ? esc(last.user) : '-', last ? `da ${esc(last.ip)}, ${ago(last.ts)}` : 'nessuno negli ultimi 30 giorni')
+    + tile('Porte verso la rete', String(d.ports.length), newPorts.length ? `${newPorts.length} nuove da controllare` : 'nessuna novità', newPorts.length ? status('warn', '') : '')
+    + tile('Dispositivi in rete', String(online), newDev.length ? `${newDev.length} da controllare, ${d.devices.length} visti` : `accesi ora, ${d.devices.length} visti`, newDev.length ? status('warn', '') : '');
+
+  $('#ssh-src').textContent = d.ssh.source ? `da ${d.ssh.source}` : '';
+  $('#ssh-body').innerHTML = (!d.ssh.source ? '<p class="muted small" style="margin:0 0 10px">Non trovo i registri degli accessi del Raspberry (/var/log/auth.log, btmp, wtmp o wtmpdb).</p>' : '')
+    + `<h3 class="sub-h" style="margin-top:0">Accessi riusciti</h3>`
+    + (d.ssh.ok.length ? `<div class="rows">${d.ssh.ok.slice(0, 8).map((e) => `<div class="row-item"><span class="nm">${esc(e.user)} <span class="sub">da ${esc(e.ip)}${e.how ? `, ${esc(e.how)}` : ''}</span></span><span class="sub">${fmtTime(e.ts)}</span></div>`).join('')}</div>`
+      : '<p class="muted small" style="margin:0">Nessuno negli ultimi 30 giorni.</p>')
+    + `<h3 class="sub-h">Tentativi falliti nelle ultime 24 ore</h3>`
+    + (d.ssh.top.length ? `<div class="rows">${d.ssh.top.map((x) => `<div class="row-line"><div class="top"><span>${esc(x.ip)}</span><span>${n0.format(x.count)} <span class="sub">tentativi, l'ultimo ${ago(x.last)}</span></span></div>
+        ${x.users.length ? `<div class="muted small ssh-users">utenti provati: ${esc(x.users.join(', '))}</div>` : ''}</div>`).join('')}</div>`
+      : '<p class="muted small" style="margin:0">Nessuno.</p>')
+    + `<p class="muted small" style="margin:10px 0 0">Accessi falliti alla dashboard nelle ultime 24 ore: ${n0.format(d.dashboard_failed_24h)}.</p>`;
+
+  $('#sp-body').innerHTML = d.ports.length ? `<div class="rows">${d.ports.map((p) => `<div class="row-line"><div class="top"><span><b>${esc(p.key)}</b> ${p.new ? '<span class="tag warn">nuova</span>' : ''}</span>
+      ${p.new ? `<button class="btn sm" type="button" data-port-ok="${esc(p.key)}">Va bene</button>` : `<span class="sub">${p.first ? `dal ${fmtTime(p.first)}` : ''}</span>`}</div>
+      <div class="muted small">${esc(p.owner)}${p.project && p.project !== p.owner ? ` · progetto ${esc(p.project)}` : ''} · raggiungibile da ${esc(scopeName(p.scope))}</div></div>`).join('')}</div>`
+    : '<p class="muted" style="margin:0">Nessuna porta aperta verso la rete.</p>';
+
+  $('#lan-sub').textContent = d.lan.running ? 'ricerca in corso…' : d.lan.last ? `ultima ricerca ${ago(d.lan.last)}${d.lan.nets.length ? ` in ${d.lan.nets.join(', ')}` : ''}` : 'mai cercato';
+  $('#lan-scan').disabled = d.lan.running;
+  const devs = [...d.devices].sort((a, b) => a.known - b.known || b.online - a.online || a.ip.localeCompare(b.ip, undefined, { numeric: true }));
+  $('#lan-body').innerHTML = devs.length ? `<div class="tbl-wrap"><table class="lan-tbl"><thead><tr><th>Dispositivo</th><th>IP</th><th class="hide-sm">MAC</th><th class="hide-md">Visto la prima volta</th><th class="hide-sm">Ultima volta</th><th><span class="sr">Azioni</span></th></tr></thead><tbody>
+      ${devs.map((x) => `<tr class="${x.known ? '' : 'bad'}"><td>${x.online ? status('good', '') : status('off', '')} <b>${esc(x.label || x.host || 'senza nome')}</b>${x.label && x.host ? ` <span class="sub">${esc(x.host)}</span>` : ''}
+          ${x.known ? '' : ' <span class="tag warn">nuovo</span>'}${x.randomized ? ' <span class="tag" title="Indirizzo MAC casuale: di solito telefoni e PC moderni">MAC casuale</span>' : ''}</td>
+        <td>${esc(x.ip)}</td><td class="hide-sm mono">${esc(x.mac)}</td><td class="hide-md">${fmtTime(x.first_seen)}</td><td class="hide-sm">${x.online ? 'adesso' : ago(x.last_seen)}</td>
+        <td class="row-acts"><div>${x.known ? '' : `<button class="btn sm" type="button" data-dev-ok="${esc(x.mac)}">Lo conosco</button>`}
+          <button type="button" class="icon-btn" aria-haspopup="menu" aria-expanded="false" data-dev-menu="${esc(x.mac)}" aria-label="Altre azioni" title="Altre azioni"><svg class="ic"><use href="#i-dots"/></svg></button></div></td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted" style="margin:0">Nessun dispositivo trovato per ora: la prima ricerca parte un minuto dopo l\'avvio, poi ogni 15 minuti.</p>';
+
+  const set = d.settings;
+  const sw = (k, l) => `<label class="switch"><input type="checkbox" data-sec="${k}" ${set[k] ? 'checked' : ''}><span class="track"></span><span>${l}</span></label>`;
+  $('#sec-set').innerHTML = sw('sec_ssh', 'Accesso SSH riuscito da un indirizzo mai visto, e raffiche di tentativi falliti (10 in 15 minuti)')
+    + sw('sec_ports', 'Nuova porta aperta verso la rete sul Raspberry')
+    + sw('sec_devices', 'Nuovo dispositivo nella rete di casa')
+    + '<p class="muted small" style="margin:6px 0 0">Gli avvisi arrivano negli Eventi e su Telegram, con i pulsanti per segnare come noto quello che riconosci.</p>';
+}
+
+async function devMenu(btn, mac) {
+  const x = SEC.data.devices.find((d) => d.mac === mac);
+  if (!x) return;
+  openMenu(btn, [{ label: 'Dai un nome…', act: 'name' }, { label: x.known ? 'Segna come da controllare' : 'Lo conosco', act: 'known' }, { sep: true }, { label: 'Dimentica', act: 'forget', danger: true }], async (act) => {
+    try {
+      if (act === 'name') {
+        const label = window.prompt(`Nome per ${x.host || x.ip} (${x.mac})`, x.label || '');
+        if (label === null) return;
+        await api(`/api/security/devices/${encodeURIComponent(mac)}`, { method: 'PUT', body: { label: label.slice(0, 40) } });
+      } else if (act === 'known') {
+        await api(`/api/security/devices/${encodeURIComponent(mac)}`, { method: 'PUT', body: { known: !x.known } });
+      } else if (act === 'forget') {
+        const ok = await confirmDialog({ title: `Dimenticare ${x.label || x.host || x.ip}?`, text: 'Sparisce dall\'elenco; se torna in rete viene segnalato come nuovo.', danger: true, okLabel: 'Dimentica' });
+        if (!ok) return;
+        await api(`/api/security/devices/${encodeURIComponent(mac)}`, { method: 'DELETE' });
+      }
+    } catch (e) { toast(e.message, true); }
+    loadSecurity();
+  });
+}
+
+// ------------------------------------------------------------------ dischi: salute e spazio
+const DSK = { data: null, open: new Set() };
+const LEVEL = { ok: ['good', 'In salute'], attenzione: ['warn', 'Da tenere d\'occhio'], grave: ['crit', 'A rischio'] };
+
+async function loadDisks() {
+  try { DSK.data = await api('/api/disks'); } catch (e) { $('#dsk-list').innerHTML = `<div class="panel empty">${esc(e.message)}</div>`; return; }
+  renderDisks();
+}
+
+function dskBadge() {
+  const d = DSK.data; if (!d) return;
+  const bad = d.disks.filter((x) => x.level === 'attenzione' || x.level === 'grave').length + (d.fs.ro || []).length;
+  for (const el of [$('#nav-dsk'), $('#more-dsk')]) { el.textContent = bad ? '!' : ''; el.classList.toggle('bad', bad > 0); }
+}
+
+function diskCard(x) {
+  const sm = x.smart || {}, lv = LEVEL[x.level];
+  const st = lv ? status(lv[0], lv[1]) : sm.standby ? status('off', 'A riposo') : x.name.startsWith('mmcblk') ? status('off', 'Niente SMART') : status('off', 'Salute non letta');
+  const facts = [];
+  if (sm.temp != null) facts.push(['Temperatura', `${sm.temp} °C`]);
+  if (sm.hours != null) facts.push(['Acceso per', `${n0.format(sm.hours)} ore (${n1.format(sm.hours / 8766)} anni)`]);
+  if (sm.wear_used != null) facts.push(['Usura', `${sm.wear_used}%`]);
+  if (sm.reallocated != null) facts.push(['Settori sostituiti', n0.format(sm.reallocated)]);
+  if (sm.pending) facts.push(['Settori illeggibili', n0.format(sm.pending)]);
+  const io = x.io;
+  if (io) facts.push(['Scritti', `oggi ${bytes(io.today_write)}${io.avg_write != null ? `, in media ${bytes(io.avg_write)} al giorno` : ''}`]);
+  if (x.sd?.date) facts.push(['Scheda prodotta', x.sd.date]);
+  if (x.sd?.life_time) facts.push(['Vita stimata (eMMC)', x.sd.life_time]);
+  const note = x.name.startsWith('mmcblk') ? '<p class="muted small" style="margin:8px 0 0">Le schede SD non danno dati SMART: contano le scritture al giorno (meno sono, più dura) e il passaggio in sola lettura, che qui viene segnalato.</p>'
+    : sm.error ? `<p class="muted small" style="margin:8px 0 0">${esc(sm.error)}</p>` : sm.standby_now ? '<p class="muted small" style="margin:8px 0 0">Il disco era a riposo: non l\'ho svegliato, questi sono i dati dell\'ultima lettura.</p>' : '';
+  return `<article class="panel dsk"><div class="dsk-top"><div><h2>${esc(x.name)} <span class="sub">${esc(x.kind)}, ${bytes(x.size, 0)}</span></h2>
+      <div class="muted small">${esc(sm.model || x.model || '')}</div></div>${st}</div>
+    ${(sm.issues || []).length ? `<ul class="dsk-issues">${sm.issues.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}
+    ${facts.length ? `<dl class="kv dsk-kv">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : ''}
+    ${x.partitions.map((p) => `<div class="row-line"><div class="top"><span>${esc(p.mount)} <span class="muted">${esc(p.fstype)}</span></span><span>${bytes(p.used)} di ${bytes(p.total)}</span></div>
+      <div class="bar ${barCls(p.percent)}"><span style="width:${p.percent}%"></span></div></div>`).join('')}${note}</article>`;
+}
+
+function renderDisks() {
+  const d = DSK.data; dskBadge();
+  if (S.tab !== 'dischi' || !d) return;
+  const alertsHtml = (d.fs.ro || []).map((r) => `<div class="alert crit" role="alert">${status('crit', 'Sola lettura')}<span>${esc(r.mount)} (${esc(r.device)}) è passato in sola lettura: di solito vuol dire che il disco si sta guastando. Copia subito i dati importanti.</span></div>`)
+    .concat(Object.entries(d.fs.ext4 || {}).map(([p, e]) => `<div class="alert warn">${status('warn', 'Errori del filesystem')}<span>${esc(p)}: ${e.count} errori registrati${e.last ? `, l'ultimo ${fmtTime(e.last)}` : ''}. Conviene un controllo (fsck) e uno sguardo alla salute del disco.</span></div>`));
+  $('#dsk-alerts').innerHTML = alertsHtml.length ? `<div class="pt-msgs">${alertsHtml.join('')}</div>` : '';
+  $('#smart-sub').textContent = d.smart.running ? 'Controllo della salute in corso…' : d.smart.ts ? `Salute controllata ${ago(d.smart.ts)} (ogni giorno di notte)` : 'Salute non ancora controllata';
+  $('#smart-run').disabled = d.smart.running;
+  $('#dsk-list').innerHTML = (d.smart.error ? `<div class="panel empty">${esc(d.smart.error)}</div>` : '') + (d.disks.map(diskCard).join('') || '<div class="panel empty">Nessun disco trovato.</div>');
+
+  const sp = d.space;
+  $('#space-sub').textContent = sp.running ? 'calcolo in corso…' : sp.ts ? `calcolato ${ago(sp.ts)}${sp.partial ? ' (alcune cartelle troppo grandi: misura parziale)' : ''}` : 'mai calcolato';
+  $('#space-run').disabled = sp.running;
+  if (sp.error && !sp.projects.length) { $('#space-body').innerHTML = `<p class="muted" style="margin:0">${esc(sp.error)}</p>`; return; }
+  if (!sp.projects.length) { $('#space-body').innerHTML = '<p class="muted" style="margin:0">Non ancora calcolato: parte da solo di notte, oppure premi «Ricalcola» (con molti file può volerci qualche minuto).</p>'; return; }
+  const growth = (g) => (g == null ? '<span class="muted">-</span>' : g > 0 ? `<span class="grow-up">+${bytes(g)}</span>` : g < 0 ? `<span class="muted">${bytes(g)}</span>` : '<span class="muted">=</span>');
+  const row = (p) => {
+    const open = DSK.open.has(p.name);
+    const detail = open ? `<tr class="sp-detail"><td colspan="5"><div class="rows">
+        ${p.containers.map((c) => `<div class="row-item"><span class="nm">container ${esc(c.name)} <span class="sub">file scritti dentro il container</span></span><span>${bytes(c.rw || 0)}</span></div>`).join('')}
+        ${p.volumes.map((v) => `<div class="row-item"><span class="nm">volume ${esc(v.name)}</span><span>${v.size == null ? '-' : bytes(v.size)} ${growth(v.growth)}</span></div>`).join('')}
+        ${p.dirs.map((x) => `<div class="row-item"><span class="nm">cartella ${esc(x.path)}${x.complete ? '' : ' <span class="sub">(misura parziale)</span>'}</span><span>${bytes(x.size)} ${growth(x.growth)}</span></div>`).join('')}
+        <div class="row-item"><span class="nm muted">immagini usate</span><span class="muted">${bytes(p.images)}</span></div></div></td></tr>` : '';
+    return `<tr class="click" data-sp="${esc(p.name)}" tabindex="0" aria-expanded="${open}"><td><b>${esc(p.name || 'Altri container')}</b></td><td class="num">${bytes(p.total)}</td>
+      <td class="num hide-sm">${bytes(p.data)}</td><td class="num hide-sm">${bytes(p.images)}</td><td class="num">${growth(p.growth)}</td></tr>${detail}`;
+  };
+  $('#space-body').innerHTML = `<div class="tbl-wrap"><table><thead><tr><th>Progetto</th><th class="num">Totale</th><th class="num hide-sm">Dati</th><th class="num hide-sm">Immagini</th><th class="num">In 7 giorni</th></tr></thead>
+      <tbody>${sp.projects.map(row).join('')}</tbody></table></div>
+    <p class="muted small" style="margin:8px 0 0">Tocca un progetto per vedere container, volumi e cartelle. «Dati» sono i file scritti dai container, i volumi e le cartelle montate; le immagini sono condivise tra i progetti che le usano.${sp.build_cache ? ` Cache di build: ${bytes(sp.build_cache)} (si svuota da Sistema).` : ''}</p>
+    ${sp.orphans.length ? `<h3 class="sub-h">Volumi che nessun container usa</h3><div class="rows">${sp.orphans.map((v) => `<div class="row-item"><span class="nm">${esc(v.name)}</span><span>${v.size == null ? '-' : bytes(v.size)}</span></div>`).join('')}</div>
+      <p class="muted small" style="margin:6px 0 0">Se non ti servono più si eliminano con <code>docker volume rm nome</code> (i dati si perdono).</p>` : ''}`;
+}
+
+// ------------------------------------------------------------------ bot Telegram (pannello in Sistema)
+async function loadTgBot() {
+  let d;
+  try { d = await api('/api/telegram'); } catch { return; }
+  const st = !d.configured ? status('off', 'Telegram non configurato') : !d.env ? status('off', 'Spento dal .env (TELEGRAM_COMMANDS=false)')
+    : !d.setting ? status('off', 'Comandi spenti') : d.error ? status('warn', 'Non risponde') : d.running ? status('good', 'Attivo: risponde ai comandi') : status('off', 'In avvio');
+  $('#tgb-body').innerHTML = `<p style="margin:0 0 6px">${st}</p>${d.error ? `<p class="muted small" style="margin:0 0 8px">${esc(d.error)}</p>` : ''}
+    <p class="muted small" style="margin:0 0 10px">Scrivi al bot /stato, /container, /monitor, /aggiornamenti, /sicurezza, /dischi, /log nome, /riepilogo. Sotto gli avvisi trovi i pulsanti per agire subito (avvia, riavvia, diagnosi, manutenzione…); quelli che fermano o aggiornano chiedono conferma. Riavvio e spegnimento del Raspberry restano solo qui. Risponde solo alla tua chat${d.group ? `; in un gruppo solo alle persone in TELEGRAM_ADMINS (ora ${d.admins})` : ''}.</p>
+    ${d.configured && d.env ? `<label class="switch"><input type="checkbox" id="tgb-on" ${d.setting ? 'checked' : ''}><span class="track"></span><span>Comandi e pulsanti da Telegram</span></label>` : ''}`;
+}
+
 // ------------------------------------------------------------------ collegamenti agli elementi
 async function logout() { await api('/api/logout', { method: 'POST' }).catch(() => {}); location.href = '/login'; }
 
@@ -2472,6 +2636,34 @@ function bind() {
   $('#sched-form').onsubmit = saveSchedule;
   $('#sched-form').onchange = syncSched;
   $('#sum-send').onclick = sendSummary; $('#bk-now').onclick = backupNow;
+  // sicurezza e dischi
+  $('#tab-sicurezza').addEventListener('click', async (e) => {
+    const po = e.target.closest('[data-port-ok]'), dv = e.target.closest('[data-dev-ok]'), dm = e.target.closest('[data-dev-menu]');
+    try {
+      if (po) { await api('/api/security/ports/ack', { method: 'POST', body: { key: po.dataset.portOk } }); loadSecurity(); }
+      if (dv) { await api(`/api/security/devices/${encodeURIComponent(dv.dataset.devOk)}`, { method: 'PUT', body: { known: true } }); loadSecurity(); }
+    } catch (err) { toast(err.message, true); }
+    if (dm) devMenu(dm, dm.dataset.devMenu);
+    if (e.target.closest('#lan-scan')) { await api('/api/security/scan', { method: 'POST' }).catch((x) => toast(x.message, true)); toast('Ricerca dei dispositivi avviata'); setTimeout(loadSecurity, 1500); setTimeout(loadSecurity, 12000); }
+  });
+  $('#sec-set').onchange = async (e) => {
+    const i = e.target.closest('[data-sec]'); if (!i) return;
+    try { await api('/api/settings', { method: 'PUT', body: { [i.dataset.sec]: i.checked } }); toast('Salvato'); } catch (err) { toast(err.message, true); }
+  };
+  $('#smart-run').onclick = async () => { await api('/api/disks/smart', { method: 'POST' }).catch((x) => toast(x.message, true)); toast('Controllo della salute avviato'); setTimeout(loadDisks, 1500); setTimeout(loadDisks, 20000); };
+  $('#space-run').onclick = async () => { await api('/api/disks/space', { method: 'POST' }).catch((x) => toast(x.message, true)); toast('Calcolo dello spazio avviato: con molti file ci vuole qualche minuto'); setTimeout(loadDisks, 3000); };
+  const spToggle = (e) => {
+    const r = e.target.closest('tr[data-sp]'); if (!r) return;
+    if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault?.();
+    const k = r.dataset.sp; if (DSK.open.has(k)) DSK.open.delete(k); else DSK.open.add(k); renderDisks();
+  };
+  $('#space-body').onclick = spToggle; $('#space-body').onkeydown = spToggle;
+  $('#tgb-body').onchange = async (e) => {
+    if (e.target.id !== 'tgb-on') return;
+    try { await api('/api/settings', { method: 'PUT', body: { tg_commands: e.target.checked } }); toast(e.target.checked ? 'Comandi da Telegram attivi' : 'Comandi da Telegram spenti'); } catch (err) { toast(err.message, true); }
+    setTimeout(loadTgBot, 800);
+  };
   $('#dev-body').onclick = (e) => { const b = e.target.closest('[data-dev]'); if (b) revokeDevice(b); if (e.target.closest('#sess-revoke')) revokeSessions(); };
   $('#dev-body').onchange = async (e) => {
     if (e.target.id !== 'dev-twofa') return;
@@ -2492,7 +2684,9 @@ async function boot() {
   enter.monitor = () => loadChecks();
   // i dati arrivano dal ciclo periodico (parte subito entrando nella sezione)
   enter.porte = () => { if (PT.data) renderPorts(); if (!CHK.loaded) loadChecks().then(renderPorts); };
-  enter.sistema = () => { loadSystem().catch((e) => toast(e.message, true)); loadSchedule(); loadDevices(); };
+  enter.sistema = () => { loadSystem().catch((e) => toast(e.message, true)); loadSchedule(); loadDevices(); loadTgBot(); };
+  enter.sicurezza = () => { renderSecurity(); loadSecurity(); };
+  enter.dischi = () => { renderDisks(); loadDisks(); };
   enter.aggiornamenti = () => { renderUpdatesPage(); loadUpdates(); };
   enter.eventi = () => loadEvents().catch((e) => toast(e.message, true));
   enter.panoramica = () => { updateLiveCharts(); loadTop().catch(() => {}); };
@@ -2506,6 +2700,9 @@ async function boot() {
   every(15000, 'sistema', loadSystem);
   every(30000, 'sistema', loadSchedule);
   every(15000, ['container', 'aggiornamenti'], loadUpdates);
+  every(20000, 'sicurezza', loadSecurity);
+  every(20000, 'dischi', loadDisks);
+  every(300000, '*', () => { if (S.tab !== 'sicurezza') loadSecurity(); if (S.tab !== 'dischi') loadDisks(); });
   every(120000, '*', () => { if (S.tab !== 'container' && S.tab !== 'aggiornamenti') loadUpdates(); });
   every(10000, 'eventi', loadEvents);
   every(5000, ['panoramica', 'schermo'], loadTop);

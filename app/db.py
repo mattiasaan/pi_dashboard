@@ -60,6 +60,15 @@ def _create(conn: sqlite3.Connection) -> None:
             name TEXT PRIMARY KEY, project TEXT NOT NULL, action TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER,
             ok INTEGER, exit_code INTEGER, log TEXT NOT NULL DEFAULT '');
         CREATE INDEX IF NOT EXISTS idx_jobs_started ON jobs(started);
+        CREATE TABLE IF NOT EXISTS ssh_log (ts INTEGER NOT NULL, ok INTEGER NOT NULL, user TEXT, ip TEXT, how TEXT,
+            PRIMARY KEY (ts, ok, user, ip));
+        CREATE TABLE IF NOT EXISTS lan_devices (mac TEXT PRIMARY KEY, ip TEXT, host TEXT, label TEXT NOT NULL DEFAULT '',
+            first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, known INTEGER NOT NULL DEFAULT 0,
+            randomized INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS disk_io (day TEXT NOT NULL, dev TEXT NOT NULL, rd INTEGER NOT NULL DEFAULT 0,
+            wr INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, dev));
+        CREATE TABLE IF NOT EXISTS space_hist (day TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, bytes INTEGER,
+            PRIMARY KEY (day, kind, name));
     """)
     # migrazioni: colonne aggiunte dopo la prima versione
     for table in ("metrics_raw", "metrics_1m"):
@@ -127,6 +136,9 @@ def prune(now: int | None = None) -> None:
         c.execute("DELETE FROM ctr_raw WHERE ts < ?", (now - CTR_RAW_HOURS * 3600,))
         c.execute("DELETE FROM ctr_1h WHERE ts < ?", (now - config.RETENTION_DAYS * 86400,))
         c.execute("DELETE FROM devices WHERE expires < ?", (now,))
+        c.execute("DELETE FROM ssh_log WHERE ts < ?", (now - 90 * 86400,))
+        c.execute("DELETE FROM disk_io WHERE day < date(?, 'unixepoch', '-400 days')", (now,))
+        c.execute("DELETE FROM space_hist WHERE day < date(?, 'unixepoch', '-400 days')", (now,))
         c.execute("DELETE FROM jobs WHERE started < ? AND name NOT IN (SELECT name FROM jobs ORDER BY started DESC LIMIT 50)",
                   (now - JOB_RETENTION_DAYS * 86400,))
         c.commit()
@@ -569,3 +581,111 @@ def job_get(name: str) -> dict | None:
     with _lock:
         r = _c().execute("SELECT * FROM jobs WHERE name=?", (name,)).fetchone()
     return _job_row(r, True) if r else None
+
+
+# ---------------------------------------------------------------- sicurezza: accessi SSH e dispositivi nella rete
+def ssh_add(entries: list[dict]) -> None:
+    with _lock:
+        c = _c()
+        c.executemany("INSERT OR IGNORE INTO ssh_log (ts, ok, user, ip, how) VALUES (?,?,?,?,?)",
+                      [(e["ts"], int(e["ok"]), e["user"], e["ip"], e.get("how", "")) for e in entries])
+        c.commit()
+
+
+def ssh_list(since: int, ok: bool | None = None, limit: int = 5000) -> list[dict]:
+    q, args = "SELECT ts, ok, user, ip, how FROM ssh_log WHERE ts >= ?", [since]
+    if ok is not None:
+        q += " AND ok = ?"
+        args.append(int(ok))
+    q += " ORDER BY ts DESC LIMIT ?"
+    args.append(limit)
+    with _lock:
+        return [{**dict(r), "ok": bool(r["ok"])} for r in _c().execute(q, args).fetchall()]
+
+
+def lan_devices() -> list[dict]:
+    with _lock:
+        rows = _c().execute("SELECT * FROM lan_devices ORDER BY known, last_seen DESC").fetchall()
+    return [{**dict(r), "known": bool(r["known"]), "randomized": bool(r["randomized"])} for r in rows]
+
+
+def lan_upsert(mac: str, ip: str, host: str, now: int, known: bool | None = None, randomized: bool | None = None,
+               new: bool = False) -> None:
+    with _lock:
+        c = _c()
+        if new:
+            c.execute("INSERT OR IGNORE INTO lan_devices (mac, ip, host, first_seen, last_seen, known, randomized) "
+                      "VALUES (?,?,?,?,?,?,?)", (mac, ip, host, now, now, int(bool(known)), int(bool(randomized))))
+        else:
+            c.execute("UPDATE lan_devices SET ip=?, host=?, last_seen=? WHERE mac=?", (ip, host, now, mac))
+        c.commit()
+
+
+def lan_update(mac: str, known: bool | None = None, label: str | None = None) -> bool:
+    sets, args = [], []
+    if known is not None:
+        sets.append("known=?")
+        args.append(int(known))
+    if label is not None:
+        sets.append("label=?")
+        args.append(label)
+    if not sets:
+        return bool(_c().execute("SELECT 1 FROM lan_devices WHERE mac=?", (mac,)).fetchone())
+    with _lock:
+        c = _c()
+        n = c.execute(f"UPDATE lan_devices SET {', '.join(sets)} WHERE mac=?", (*args, mac)).rowcount
+        c.commit()
+    return n > 0
+
+
+def lan_delete(mac: str) -> bool:
+    with _lock:
+        c = _c()
+        n = c.execute("DELETE FROM lan_devices WHERE mac=?", (mac,)).rowcount
+        c.commit()
+    return n > 0
+
+
+# ---------------------------------------------------------------- dischi: scritture al giorno e spazio nel tempo
+def disk_io_add(rows: list[tuple[str, str, int, int]]) -> None:
+    with _lock:
+        c = _c()
+        c.executemany("INSERT INTO disk_io (day, dev, rd, wr) VALUES (?,?,?,?) "
+                      "ON CONFLICT(day, dev) DO UPDATE SET rd = rd + excluded.rd, wr = wr + excluded.wr", rows)
+        c.commit()
+
+
+def disk_io_summary(days: int = 7) -> dict:
+    """Per disco: scritto e letto oggi, e la media al giorno degli ultimi `days` giorni completi."""
+    with _lock:
+        rows = _c().execute("SELECT day, dev, rd, wr FROM disk_io ORDER BY day DESC LIMIT 2000").fetchall()
+    out: dict[str, dict] = {}
+    for r in rows:
+        d = out.setdefault(r["dev"], {"days": []})
+        d["days"].append({"day": r["day"], "rd": r["rd"], "wr": r["wr"]})
+    for d in out.values():
+        today, past = d["days"][0], d["days"][1:days + 1]
+        d.update(today_write=today["wr"], today_read=today["rd"], days_count=len(past),
+                 avg_write=sum(x["wr"] for x in past) / len(past) if past else None,
+                 avg_read=sum(x["rd"] for x in past) / len(past) if past else None)
+        d["days"] = d["days"][:31]
+    return out
+
+
+def space_add(rows: list[tuple[str, str, str, int]]) -> None:
+    with _lock:
+        c = _c()
+        c.executemany("INSERT OR REPLACE INTO space_hist (day, kind, name, bytes) VALUES (?,?,?,?)", rows)
+        c.commit()
+
+
+def space_at(ts: int) -> dict:
+    """I valori dell'ultimo giorno misurato prima di `ts` (per calcolare la crescita): {(tipo, nome): byte}."""
+    with _lock:
+        c = _c()
+        r = c.execute("SELECT MAX(day) AS d FROM space_hist WHERE day <= date(?, 'unixepoch')", (ts,)).fetchone()
+        if not r or not r["d"]:
+            return {}
+        rows = c.execute("SELECT kind, name, bytes FROM space_hist WHERE day = ?", (r["d"],)).fetchall()
+    return {(x["kind"], x["name"]): x["bytes"] for x in rows}
+

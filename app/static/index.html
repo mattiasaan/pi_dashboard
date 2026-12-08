@@ -35,6 +35,8 @@
     <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     <symbol id="i-grip" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></g></symbol>
     <symbol id="i-layout" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.3 7.5 9.5 4.4-1.2 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
+    <symbol id="i-disk" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".8" fill="currentColor"/><path d="M17 17h.01"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></symbol>
   </defs>
 </svg>
@@ -50,6 +52,8 @@
       <a href="#aggiornamenti" data-tab="aggiornamenti"><svg class="ic"><use href="#i-update"/></svg><span class="lb">Aggiornamenti</span><span class="count" id="nav-upd"></span></a>
       <a href="#porte" data-tab="porte"><svg class="ic"><use href="#i-ports"/></svg><span class="lb">Porte</span><span class="count" id="nav-pt"></span></a>
       <a href="#monitor" data-tab="monitor"><svg class="ic"><use href="#i-pulse"/></svg><span class="lb">Monitor</span><span class="count" id="nav-mon"></span></a>
+      <a href="#sicurezza" data-tab="sicurezza"><svg class="ic"><use href="#i-shield"/></svg><span class="lb">Sicurezza</span><span class="count" id="nav-sec"></span></a>
+      <a href="#dischi" data-tab="dischi"><svg class="ic"><use href="#i-disk"/></svg><span class="lb">Dischi</span><span class="count" id="nav-dsk"></span></a>
       <a href="#sistema" data-tab="sistema"><svg class="ic"><use href="#i-gear"/></svg><span class="lb">Sistema</span></a>
       <a href="#eventi" data-tab="eventi"><svg class="ic"><use href="#i-bell"/></svg><span class="lb">Eventi</span></a>
       <a href="#schermo" data-tab="schermo"><svg class="ic"><use href="#i-screen"/></svg><span class="lb">Schermo</span></a>
@@ -247,6 +251,33 @@
       <datalist id="chk-groups"></datalist>
     </section>
 
+    <!-- SICUREZZA -->
+    <section class="tab" id="tab-sicurezza" hidden>
+      <h1>Sicurezza</h1>
+      <p class="lead">Chi entra nel Raspberry via SSH, quali porte sono aperte verso la rete e quali dispositivi ci sono nella rete di casa. Ti avviso (anche su Telegram) quando succede qualcosa di nuovo.</p>
+      <div class="grid g4" id="sec-sum"></div>
+      <div class="sec-layout mt">
+        <div class="panel"><div class="panel-head"><h2>Accessi SSH</h2><span class="sub" id="ssh-src"></span></div><div id="ssh-body"></div></div>
+        <div class="panel"><div class="panel-head"><h2>Porte aperte verso la rete</h2><a class="sub link" href="#porte">Tutte le porte</a></div><div id="sp-body"></div></div>
+      </div>
+      <div class="panel mt"><div class="panel-head"><h2>Dispositivi nella rete di casa</h2>
+        <div class="gact"><span class="sub" id="lan-sub"></span><button class="btn sm" id="lan-scan" type="button">Cerca adesso</button></div></div>
+        <div id="lan-body"></div></div>
+      <div class="panel mt"><div class="panel-head"><h2>Avvisi</h2></div><div id="sec-set"></div></div>
+    </section>
+
+    <!-- DISCHI -->
+    <section class="tab" id="tab-dischi" hidden>
+      <h1>Dischi</h1>
+      <p class="lead">Salute dei dischi (scheda SD, SSD o HDD), quanto scrivono ogni giorno e chi occupa lo spazio: container, volumi e cartelle dei progetti, con la crescita nell'ultima settimana.</p>
+      <div id="dsk-alerts"></div>
+      <div class="toolbar"><span class="sub muted" id="smart-sub"></span><span class="grow"></span><button class="btn" id="smart-run" type="button">Controlla la salute adesso</button></div>
+      <div class="grid dsk-grid" id="dsk-list"></div>
+      <div class="panel mt"><div class="panel-head"><h2>Chi occupa lo spazio</h2>
+        <div class="gact"><span class="sub" id="space-sub"></span><button class="btn sm" id="space-run" type="button">Ricalcola</button></div></div>
+        <div id="space-body"></div></div>
+    </section>
+
     <!-- SISTEMA -->
     <section class="tab" id="tab-sistema" hidden>
       <h1>Sistema</h1>
@@ -278,6 +309,8 @@
           </form>
           <div id="bk-list" class="mt"></div>
         </div>
+        <div class="panel"><div class="panel-head"><h2>Bot Telegram</h2><span class="sub" id="tgb-sub"></span></div>
+          <div id="tgb-body"><p class="muted" style="margin:0">Caricamento…</p></div></div>
         <div class="panel"><div class="panel-head"><h2>Accesso e dispositivi</h2><span class="sub" id="dev-sub"></span></div>
           <div id="dev-body"><p class="muted" style="margin:0">Caricamento…</p></div></div>
         <div class="panel"><div class="panel-head"><h2>Database</h2></div>
@@ -309,7 +342,7 @@
         <select id="ev-kind" aria-label="Filtra per origine">
           <option value="">Tutte le origini</option><option value="alert">Soglie</option><option value="container">Container</option>
           <option value="monitor">Monitor</option><option value="process">Processi</option><option value="power">Alimentazione</option>
-          <option value="auth">Accessi</option><option value="system">Sistema</option><option value="load">Carico</option><option value="update">Aggiornamenti</option>
+          <option value="auth">Accessi</option><option value="system">Sistema</option><option value="load">Carico</option><option value="update">Aggiornamenti</option><option value="security">Sicurezza</option><option value="disk">Dischi</option><option value="telegram">Telegram</option>
         </select>
         <span class="grow"></span>
         <button class="btn danger" id="ev-clear" type="button">Cancella eventi</button>
@@ -364,6 +397,8 @@
     <a href="#aggiornamenti" data-tab="aggiornamenti"><svg class="ic"><use href="#i-update"/></svg>Aggiornamenti<span class="count" id="more-upd"></span></a>
     <a href="#porte" data-tab="porte"><svg class="ic"><use href="#i-ports"/></svg>Porte e link<span class="count" id="more-pt"></span></a>
     <a href="#monitor" data-tab="monitor"><svg class="ic"><use href="#i-pulse"/></svg>Monitor<span class="count" id="more-mon"></span></a>
+    <a href="#sicurezza" data-tab="sicurezza"><svg class="ic"><use href="#i-shield"/></svg>Sicurezza<span class="count" id="more-sec"></span></a>
+    <a href="#dischi" data-tab="dischi"><svg class="ic"><use href="#i-disk"/></svg>Dischi<span class="count" id="more-dsk"></span></a>
     <a href="#sistema" data-tab="sistema"><svg class="ic"><use href="#i-gear"/></svg>Sistema</a>
     <a href="#eventi" data-tab="eventi"><svg class="ic"><use href="#i-bell"/></svg>Eventi</a>
     <a href="#schermo" data-tab="schermo"><svg class="ic"><use href="#i-screen"/></svg>Modalità schermo</a>

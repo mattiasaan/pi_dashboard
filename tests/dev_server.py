@@ -201,11 +201,59 @@ db.set_setting(ports.USER_KEY, {
 })
 db.add_check("Dashboard via Tailscale", "http", "https://raspberrypi.tail1234.ts.net", 60, {"group": "pi-dashboard"})
 
+# ---- sicurezza: accessi SSH, porte e dispositivi di esempio
+from app import disks, netsec, system  # noqa: E402
+
+db.ssh_add([{"ts": now - 7200, "ok": True, "user": "pi", "ip": "192.168.1.20", "how": "publickey"},
+            {"ts": now - 86400 * 3, "ok": True, "user": "pi", "ip": "100.101.102.110", "how": "publickey"}]
+           + [{"ts": now - 600 - i * 30, "ok": False, "user": u, "ip": "192.168.1.66", "how": ""}
+              for i, u in enumerate(["root", "admin", "pi", "ubuntu", "root", "test", "oracle", "pi", "root", "user", "git", "root"])])
+db.set_setting(netsec.KNOWN_IPS_KEY, ["192.168.1.20", "100.101.102.110"])
+db.set_setting(netsec.STATE_KEY, {"ssh_source": "btmp + wtmp", "lan_baseline": True, "lan_scan": now - 300, "lan_nets": ["192.168.1.0/24"]})
+for mac, ip, host, known, rnd, age in (("dc:a6:32:11:22:33", "192.168.1.1", "router.lan", True, False, 90),
+                                       ("a4:83:e7:44:55:66", "192.168.1.20", "macbook.lan", True, False, 60),
+                                       ("3a:1f:9c:77:88:99", "192.168.1.31", "", True, True, 30),
+                                       ("b8:27:eb:aa:bb:cc", "192.168.1.50", "nas.lan", True, False, 120),
+                                       ("5c:cf:7f:de:ad:01", "192.168.1.57", "", False, False, 0)):
+    db.lan_upsert(mac, ip, host, now - age * 86400, known=known, randomized=rnd, new=True)
+    db.lan_upsert(mac, ip, host, now - (3600 if mac.startswith("b8") else 120))
+netsec.scan_lan = lambda now=None, probe=True: {"seen": 4, "new": 0, "nets": ["192.168.1.0/24"]}
+netsec.watch_ports()                                       # riferimento: le porte di adesso sono note
+_kp = db.get_setting(netsec.PORTS_KEY)
+_kp["tcp/9000"]["ack"] = False                             # una «nuova»
+db.set_setting(netsec.PORTS_KEY, _kp)
+
+# ---- dischi: scheda SD e HDD USB di esempio
+GB = 1024 ** 3
+disks.physical_disks = lambda: [
+    {"name": "mmcblk0", "dev": "/dev/mmcblk0", "kind": "Scheda SD", "size": 64 * GB, "rotational": False, "usb": False,
+     "model": "SD SN64G", "sd": {"date": "03/2023", "manfid": "0x000003"}},
+    {"name": "sda", "dev": "/dev/sda", "kind": "Disco (HDD) USB", "size": 2000 * GB, "rotational": True, "usb": True, "model": "WD Elements"}]
+system.disk_partitions = lambda: [
+    {"device": "/dev/mmcblk0p2", "mount": "/", "fstype": "ext4", "total": 58 * GB, "used": 21 * GB, "percent": 36.2},
+    {"device": "/dev/sda1", "mount": "/mnt/hdd", "fstype": "ext4", "total": 1863 * GB, "used": 744 * GB, "percent": 39.9}]
+db.set_setting(disks.SMART_KEY, {"ts": now - 5 * 3600, "error": None, "disks": {"/dev/sda": disks._smart_one(
+    '{"model_name": "WDC WD20SDRW-11VUUS0", "serial_number": "WX12", "smart_status": {"passed": true}, "temperature": {"current": 41},'
+    ' "power_on_time": {"hours": 18450}, "power_cycle_count": 820, "rotation_rate": 5400, "ata_smart_attributes": {"table": ['
+    '{"id": 5, "raw": {"value": 8}}, {"id": 197, "raw": {"value": 0}}, {"id": 198, "raw": {"value": 0}}, {"id": 199, "raw": {"value": 3}}]}}')}})
+for i in range(9):
+    day = time.strftime("%Y-%m-%d", time.localtime(now - i * 86400))
+    db.disk_io_add([(day, "mmcblk0", int(0.6 * GB), int((1.4 + random.random()) * GB)), (day, "sda", int(3 * GB), int(5 * GB))])
+_home = Path(config.HOST_ROOT) / "home" / "pi"
+(_home / "immich" / "library" / "2026").mkdir(parents=True, exist_ok=True)
+(_home / "pi-dashboard" / "data").mkdir(parents=True, exist_ok=True)
+for _i in range(20):
+    (_home / "immich" / "library" / "2026" / f"IMG_{_i}.jpg").write_bytes(os.urandom(200_000))
+_week = time.strftime("%Y-%m-%d", time.localtime(now - 8 * 86400))
+db.space_add([(_week, "vol", "immich_data", int(2.1 * GB)), (_week, "dir", "/home/pi/immich/library", 2_000_000),
+              (_week, "ctr", "immich_postgres", int(0.02 * GB))])
+disks.space_scan()
+
 # ---- verifica in due passaggi: con DEV_2FA=1 un finto bot Telegram scrive i messaggi in data/telegram.txt
 if os.environ.get("DEV_2FA"):
     from app import alerts  # noqa: E402
 
-    def _fake_tg(text):
+    def _fake_tg(text, *_a, **_k):
         with open(config.DATA_DIR / "telegram.txt", "a", encoding="utf-8") as f:
             f.write(text + "\n---\n")
 

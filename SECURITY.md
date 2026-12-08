@@ -38,13 +38,22 @@ ha in pratica il controllo completo del Raspberry (root).** Tutte le difese qui 
 - La dashboard non esegue mai comandi scritti da te o da altri: riavvio, spegnimento e aggiornamenti usano comandi fissi, con cartelle e nomi presi da Docker e messi tra virgolette.
 - I controlli periodici (aggiornamenti, Tailscale) leggono soltanto. Niente si installa o si aggiorna da solo: solo quando premi tu un pulsante.
 
+**Bot Telegram**
+- Risponde solo alla chat di `TELEGRAM_CHAT_ID`; in un gruppo solo agli utenti in `TELEGRAM_ADMINS`. I messaggi da altre chat sono ignorati e annotati negli Eventi.
+- Può avviare, fermare e riavviare container, aggiornare un progetto, mettere in manutenzione un controllo e mostrare i log. Fermare, riavviare e aggiornare chiedono conferma. **Riavvio e spegnimento del Raspberry non si possono fare da Telegram.** Ogni azione finisce negli Eventi (origine «Telegram»).
+- Chi entra nel tuo account Telegram può quindi gestire i container: proteggilo con la verifica in due passaggi di Telegram. Se non ti serve, `TELEGRAM_COMMANDS=false` lascia solo gli avvisi.
+- I log dei container mandati in chat passano dai server di Telegram: evita di chiederli per container che scrivono password nei log.
+
+**Sicurezza della rete**
+- La pagina Sicurezza legge i registri degli accessi del Raspberry in sola lettura e manda solo pacchetti UDP vuoti nella rete di casa per vedere chi c'è: niente scansioni di porte su altri dispositivi.
+
 ## Cosa resta a te
 
 - **Password lunga** (almeno 12 caratteri, meglio una frase) e **Telegram configurato**, così c'è anche il codice.
 - **HTTPS**: in LAN la dashboard va in HTTP semplice, e su una rete Wi-Fi di cui non ti fidi il cookie si può intercettare. Meglio usare `tailscale serve` (HTTPS) e `COOKIE_SECURE=true`.
 - **Mai** `tailscale funnel` né port forward verso la dashboard.
 - Restringi se puoi: `ALLOWED_NETWORKS=tailscale,loopback` e `BIND_ADDRESS=tailscale` se ti basta Tailscale.
-- Spegni quello che non usi: `POWER_ENABLED=false`, `PROJECT_UPDATES=false`, `DOCKER_ENABLED=false`.
+- Spegni quello che non usi: `POWER_ENABLED=false`, `PROJECT_UPDATES=false`, `DOCKER_ENABLED=false`, `TELEGRAM_COMMANDS=false`.
 - «Aggiorna tutto» installa quello che c'è nel tuo repository e nei registri: proteggi l'account GitHub (o simili) con la verifica in due passaggi.
 - Tieni aggiornata la dashboard e il Raspberry (la pagina Aggiornamenti ti dice cosa c'è).
 - Se temi che qualcuno sia entrato: cambia `DASH_PASSWORD`, revoca i dispositivi che non riconosci, guarda gli Eventi (origine «Accessi»).

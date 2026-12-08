@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import alerts, backup, config, db, docker_api, report, system, updates
+from . import alerts, backup, config, db, disks, docker_api, netsec, report, system, updates
 
 log = logging.getLogger("scheduler")
 
@@ -61,6 +61,8 @@ class Scheduler:
         self._last_ctr = 0.0
         self._last_poll = 0.0
         self._ctr_hour: int | None = None
+        self._last_sec = 0.0
+        self._last_lan = 0.0
 
     def start(self) -> None:
         self._stop.clear()
@@ -79,7 +81,7 @@ class Scheduler:
 
     def tick(self, now: float | None = None) -> None:
         now = now or time.time()
-        for step in (self._containers, self._jobs, self._timed, self._scan, self._quiet_end):
+        for step in (self._containers, self._jobs, self._timed, self._scan, self._quiet_end, self._security, self._lan, self._daily):
             try:
                 step(now)
             except Exception:
@@ -104,8 +106,11 @@ class Scheduler:
     def _jobs(self, now: float) -> None:
         if config.DOCKER_ENABLED and now - self._last_poll >= 10:
             self._last_poll = now
-            if updates.poll_jobs():
+            done = updates.poll_jobs()
+            if done:
                 updates.scan_async()                # dopo un aggiornamento lo stato cambia: si ricontrolla
+                from .tgbot import bot
+                bot.jobs_done(done)
 
     def _scan(self, now: float) -> None:
         hours = config.UPDATES_SCAN_HOURS
@@ -133,6 +138,33 @@ class Scheduler:
                 backup.run("settimanale")
             else:
                 report.send(s["summary"], now)
+
+    # -- sicurezza e dischi: ogni 5 minuti le cose leggere, ogni 15 la rete, una volta al giorno SMART e spazio
+    def _security(self, now: float) -> None:
+        if now - self._last_sec < 300:
+            return
+        self._last_sec = now
+        for fn in (netsec.read_ssh, netsec.watch_ports, disks.sample_io, disks.check_fs):
+            try:
+                fn()
+            except Exception:
+                log.exception("controllo periodico non riuscito: %s", fn.__name__)
+
+    def _lan(self, now: float) -> None:
+        if now - self._started < 60 or now - self._last_lan < 900:
+            return
+        self._last_lan = now
+        netsec.scan_lan_async()
+
+    def _daily(self, now: float) -> None:
+        if now - self._started < 300:
+            return
+        hour = _local(now).hour
+        for last, fn in (((disks.smart_last() or {}).get("ts") or 0, disks.smart_async),
+                         ((disks.space_last() or {}).get("ts") or 0, disks.space_async)):
+            # di notte (3-5) se è passato quasi un giorno; in ogni caso se è passato più di un giorno e mezzo
+            if (now - last >= 20 * 3600 and 3 <= hour < 6) or now - last >= 36 * 3600:
+                fn()
 
     def _quiet_end(self, now: float) -> None:
         if not alerts.quiet_now(now=now):

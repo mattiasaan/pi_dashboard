@@ -20,6 +20,9 @@ A dark, minimal web dashboard for your Raspberry Pi, in a single Docker containe
 - **Alerts**: temperature, CPU, memory, disk, under-voltage, throttling, containers that stop or become unhealthy, monitor checks that fail or become slow. In the dashboard, by Telegram and/or a generic webhook (ntfy, Discord, Slack, Home Assistant). Each alert fires only after the condition lasts, and reports when it clears.
 - **System**: model, OS, power status, fan speed (Pi 5), disks with a "full in N days" forecast, network interfaces, database backup download, reboot and shutdown (password asked again), `apt` packages waiting for an upgrade (listed only, never installed).
 - **Summary, quiet hours and backup** (in System): a daily or weekly summary on Telegram (and the webhook) at the time you choose, with system, Monitor, episodes, alerts, containers, updates and the backup result. During quiet hours only critical alerts go out; the others arrive in one message when they end. Every week, 5 minutes before the summary, a compressed and verified copy of the database goes to `data/backups`; backups are kept for a year. Times follow the Pi's time zone.
+- **Telegram bot**: besides alerts, the bot answers `/stato`, `/container`, `/monitor`, `/aggiornamenti`, `/sicurezza`, `/dischi`, `/log name`, `/riepilogo`, `/backup`, `/avvia`, `/riavvia`, `/ferma name`. Alerts come with buttons to act at once (start or restart the container, logs, check again, diagnose, one-hour maintenance, update the project). Stop, restart and update ask for confirmation; reboot and shutdown stay in the dashboard. It only answers your chat (in a group only `TELEGRAM_ADMINS`), every action is logged in Events, and no port needs to be opened (long polling).
+- **Security** (own page): successful and failed SSH logins (from the Pi's own logs: `auth.log`, or `btmp` and `wtmp`/`wtmpdb`), ports open to the network, and devices on the home network (a light scan every 15 minutes, with your own names). Alerts for an SSH login from a never-seen address, 10 failed attempts in 15 minutes, a new port open to the network and a new device.
+- **Disks** (own page): HDD and SSD health from SMART once a day (reallocated or pending sectors, USB cable errors, temperature, power-on hours, SSD wear; a sleeping disk is not woken up), SD card details, how much each disk writes per day, alerts when a disk turns read-only or has filesystem errors. Plus who uses the space: per project, container files, volumes, mounted folders and images, with last week's growth and unused volumes.
 - **Access**: password and, when the Telegram bot is configured, **two-step verification**: the first login from a new device needs a code sent to Telegram; the device is then remembered for 90 days (`TWOFA_REMEMBER_DAYS`). Remembered devices are listed in **System** and can be revoked (they are logged out at once).
 - **Any screen**: phone (bottom bar), tablet (icon rail), desktop (sidebar). A kiosk mode (`/#schermo`) for a wall tablet that keeps the screen awake. Installable as an app (needs HTTPS).
 
@@ -161,6 +164,8 @@ Everything is set in `.env`. After a change run `docker compose up -d`.
 | `BACKUP_DIR` | `data/backups` | Where weekly backups go, as a path inside the container (mount another disk as a volume to use it). |
 | `TWOFA` | `true` | Two-step verification with Telegram (only when the bot is configured). `false` turns it off completely. |
 | `TWOFA_REMEMBER_DAYS` | `90` | How many days a device stays remembered after the code. |
+| `TELEGRAM_COMMANDS` | `true` | Commands and buttons from the Telegram bot. `false` keeps alerts only. |
+| `TELEGRAM_ADMINS` | empty | When `TELEGRAM_CHAT_ID` is a group: numeric ids of who may send commands, comma separated. |
 | `TAILSCALE_SOCKET` | automatic | `tailscaled` socket used to read Serve and Funnel, as a path inside the container. Empty: `/host/run/tailscale/tailscaled.sock`. |
 | `TAILSCALE_SIDECARS` | `true` | Also read Serve and Funnel from `tailscale/tailscale` containers. |
 | `DOCKER_ENABLED` | `true` | `false` turns off container management. |
@@ -200,6 +205,9 @@ All `/api/*` routes need the login cookie, except `/api/login`, `/api/health` an
 |---|---|
 | `POST /api/login`, `POST /api/login/verify`, `POST /api/login/resend`, `POST /api/logout`, `GET /api/health` | Session (with the Telegram code when two-step verification is on), health check |
 | `GET /api/devices`, `DELETE /api/devices/{id}` | Remembered devices, revoke |
+| `GET /api/security`, `POST /api/security/scan`, `PUT/DELETE /api/security/devices/{mac}`, `POST /api/security/ports/ack` | SSH logins, open ports, home network devices |
+| `GET /api/disks`, `POST /api/disks/smart`, `POST /api/disks/space` | Disk health and space, check now |
+| `GET /api/telegram` | Telegram bot status |
 | `GET /api/layout`, `PUT /api/layout`, `DELETE /api/layout/{page}` | Page layout (order, 2x1 size, hidden cards) |
 | `POST /api/checks/{id}/diagnose` | Step-by-step diagnosis of a check (DNS, connection, certificate, response) |
 | `GET /api/live`, `GET /api/history?range=15m\|1h\|6h\|24h\|7d\|30d`, `GET /api/system` | Metrics, history, device info |
@@ -235,7 +243,7 @@ Python 3.11 or newer, any OS:
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check . && pytest                       # 146 tests, no Pi or Docker needed
+ruff check . && pytest                       # 161 tests, no Pi or Docker needed
 
 DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # sample data + fake Docker
 ```
@@ -243,7 +251,7 @@ DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # samp
 The frontend is plain JavaScript with no build step. See [CONTRIBUTING.md](CONTRIBUTING.md). Layout:
 
 ```
-app/            main.py (routes), collector.py, episodes.py, twofa.py, scheduler.py, updates.py, report.py, backup.py, monitor.py, alerts.py, docker_api.py, system.py, ports.py,
+app/            main.py (routes), collector.py, episodes.py, twofa.py, tgbot.py, commands.py, netsec.py, disks.py, scheduler.py, updates.py, report.py, backup.py, monitor.py, alerts.py, docker_api.py, system.py, ports.py,
                 db.py, auth.py, netguard.py, config.py, static/ (HTML, CSS, JS, vendored Chart.js and font)
 tests/          pytest suite, fake Docker, dev server with sample data
 .github/        CI (tests, lint, multi-arch image build), release workflow, issue and PR templates

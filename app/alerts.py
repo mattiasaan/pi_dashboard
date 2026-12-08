@@ -24,6 +24,10 @@ DEFAULTS = {
     "backup": True,
     # verifica in due passaggi via Telegram per i dispositivi nuovi (solo con il bot configurato e TWOFA=true)
     "twofa": True,
+    # bot Telegram: comandi e pulsanti (solo con il bot configurato e TELEGRAM_COMMANDS=true)
+    "tg_commands": True,
+    # sicurezza della rete di casa: avvisi per accessi SSH, porte nuove, dispositivi nuovi
+    "sec_ssh": True, "sec_ports": True, "sec_devices": True,
 }
 LIMITS = {
     "temp_warn": (40, 100), "temp_crit": (40, 110), "cpu_high": (10, 100), "cpu_secs": (10, 3600),
@@ -84,11 +88,17 @@ def send_telegram_sync(text: str) -> None:
         raise RuntimeError(f"Telegram ha risposto {r.status_code}")
 
 
-def send_telegram(text: str) -> None:
+def send_telegram(text: str, actions: list | None = None) -> None:
+    """Invio in un thread a parte. actions: pulsanti sotto il messaggio [(etichetta, azione, argomento)]."""
     def _go():
+        payload = {"chat_id": config.TELEGRAM_CHAT, "text": text}
+        if actions:
+            from .tgbot import bot
+            markup = bot.markup(actions)
+            if markup:
+                payload["reply_markup"] = markup
         try:
-            httpx.post(f"https://api.telegram.org/bot{config.TELEGRAM_TOKEN}/sendMessage",
-                       json={"chat_id": config.TELEGRAM_CHAT, "text": text}, timeout=8)
+            httpx.post(f"https://api.telegram.org/bot{config.TELEGRAM_TOKEN}/sendMessage", json=payload, timeout=8)
         except httpx.HTTPError:
             pass
     threading.Thread(target=_go, daemon=True).start()
@@ -154,7 +164,7 @@ def send_held_digest(items: list[tuple[int, str, str]]) -> None:
         send_webhook("info", "alert", text, int(time.time()))
 
 
-def notify(level: str, kind: str, message: str, ts: int | None = None) -> None:
+def notify(level: str, kind: str, message: str, ts: int | None = None, actions: list | None = None) -> None:
     db.add_event(level, kind, message, ts)
     s = load_settings()
     to_tg = level in ("warn", "crit") and telegram_enabled() and s.get("telegram")
@@ -166,7 +176,10 @@ def notify(level: str, kind: str, message: str, ts: int | None = None) -> None:
         return
     if to_tg:
         icon = "🔴" if level == "crit" else "🟠"
-        send_telegram(f"{icon} Raspberry: {message}")
+        if actions:
+            send_telegram(f"{icon} Raspberry: {message}", actions)
+        else:
+            send_telegram(f"{icon} Raspberry: {message}")
     if to_wh:
         send_webhook(level, kind, message, ts or int(time.time()))
 
@@ -209,7 +222,8 @@ class AlertEngine:
                 first = self.since.setdefault(key, now)
                 if now - first >= hold and key not in self.active:
                     self.active[key] = {"level": level, "message": msg, "since": int(now)}
-                    self.notify_fn(level, "alert", msg, int(now))
+                    acts = [("Processi più attivi", "top", "")] if key in ("cpu", "mem", "temp_warn", "temp_crit") else None
+                    self.notify_fn(level, "alert", msg, int(now), actions=acts)
             else:
                 self.since.pop(key, None)
                 if key in self.active:

@@ -496,7 +496,11 @@ class Monitor:
         if not self._alerts_on() or paused(c, ts):      # in manutenzione anche «Controlla ora» resta in silenzio
             return
         if (c.get("opts") or {}).get("notify", True):
-            self.notify(level, "monitor", msg, ts)
+            acts = None
+            if level == "warn":                     # pulsanti sotto l'avviso su Telegram
+                acts = [("🔄 Controlla ora", "chk_run", str(c["id"])), ("🔎 Diagnosi", "chk_diag", str(c["id"])),
+                        ("⏸ Manutenzione 1 ora", "chk_pause", str(c["id"]))]
+            self.notify(level, "monitor", msg, ts, actions=acts)
         else:
             db.add_event(level, "monitor", msg, ts)
 

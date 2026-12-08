@@ -21,7 +21,7 @@ from tests.test_api import authed, client  # noqa: F401  (fixture)
 def ctr(fresh_db, monkeypatch):
     fake_docker.install(monkeypatch)
     events = []
-    monkeypatch.setattr(collector_mod.alerts, "notify", lambda lvl, kind, msg, ts=None: events.append((lvl, msg)))
+    monkeypatch.setattr(collector_mod.alerts, "notify", lambda lvl, kind, msg, ts=None, **kw: events.append((lvl, msg)))
     c = Collector()
     c._watch_containers(now=1000)           # fotografia iniziale
     return c, events
@@ -139,7 +139,7 @@ def test_validate_check():
 def test_monitor_alerts_after_two_failures_and_recovery(fresh_db):
     sink = []
     answers = iter([(True, 5.0, None), (False, None, "timeout"), (False, None, "timeout"), (False, None, "timeout"), (True, 7.0, None)])
-    m = mon.Monitor(runner=lambda k, t, **kw: next(answers), notify=lambda lvl, kind, msg, ts=None: sink.append((lvl, msg)))
+    m = mon.Monitor(runner=lambda k, t, **kw: next(answers), notify=lambda lvl, kind, msg, ts=None, **kw: sink.append((lvl, msg)))
     cid = db.add_check("Internet", "tcp", "1.1.1.1:443", 30)
     t = 1000.0
     m.tick(t); assert m.state[cid]["ok"] and not sink
@@ -372,7 +372,7 @@ def test_validate_options_rejects_bad_input():
 def test_retries_incidents_and_fast_recheck(fresh_db):
     sink = []
     answers = iter([(False, None, "timeout"), (False, None, "timeout"), (False, None, "timeout"), (True, 4.0, None)])
-    m = mon.Monitor(runner=lambda k, t, **kw: next(answers), notify=lambda lvl, kind, msg, ts=None: sink.append((lvl, msg)))
+    m = mon.Monitor(runner=lambda k, t, **kw: next(answers), notify=lambda lvl, kind, msg, ts=None, **kw: sink.append((lvl, msg)))
     cid = db.add_check("API", "http", "http://x", 900, {"retries": 3})
     t = 1000.0
     m.tick(t)
@@ -397,7 +397,7 @@ def test_incident_survives_restart(fresh_db):
 
 def test_certificate_warning(fresh_db):
     sink = []
-    m = mon.Monitor(runner=lambda k, t, **kw: mon.Result(True, 5.0, None, 5), notify=lambda lvl, kind, msg, ts=None: sink.append(msg))
+    m = mon.Monitor(runner=lambda k, t, **kw: mon.Result(True, 5.0, None, 5), notify=lambda lvl, kind, msg, ts=None, **kw: sink.append(msg))
     db.add_check("Sito", "http", "https://x", 15, {"ssl_warn_days": 14})
     m.tick(1000); m.tick(1020)
     assert sink == ["Il certificato di «Sito» scade tra 5 giorni"]       # una sola volta

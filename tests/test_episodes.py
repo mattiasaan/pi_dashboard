@@ -107,7 +107,7 @@ def test_fan_columns_are_added_to_an_old_database(tmp_path):
 # ------------------------------------------------------------------ monitor
 def _mon(answers, sink):
     it = iter(answers)
-    return mon.Monitor(runner=lambda k, t, **kw: next(it), notify=lambda lvl, kind, msg, ts=None: sink.append((lvl, msg)))
+    return mon.Monitor(runner=lambda k, t, **kw: next(it), notify=lambda lvl, kind, msg, ts=None, **kw: sink.append((lvl, msg)))
 
 
 def test_slow_responses_alert_once_and_recover(fresh_db):
