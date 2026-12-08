@@ -903,13 +903,14 @@ function openLogs(name) {
 }
 
 // ------------------------------------------------------------------ aggiornamenti dei progetti (pagina Container) e del sistema
-const UPD = { data: null, images: new Map(), project: null, job: null, timer: null, follow: true };
+const UPD = { data: null, loaded: false, images: new Map(), project: null, job: null, timer: null, follow: true };
 
 async function loadUpdates() {
   try {
     UPD.data = await api('/api/updates');
     UPD.images = new Map(Object.values(UPD.data.projects).flatMap((p) => p.images.map((i) => [i.container, i])));
   } catch { UPD.data = null; UPD.images = new Map(); }
+  UPD.loaded = true;
   const n = UPD.data ? UPD.data.count : 0;
   for (const el of [$('#nav-upd'), $('#more-upd')]) { el.textContent = n ? String(n) : ''; el.classList.toggle('bad', n > 0); }
   if (S.tab === 'container' && CT.loaded) renderContainers();
@@ -1937,11 +1938,20 @@ async function loadDevices() {
   const row = (x) => `<div class="row-line"><div class="top"><span>${esc(x.name)}${x.current ? ' <span class="tag">questo dispositivo</span>' : ''}</span>
       <button class="btn sm danger" type="button" data-dev="${esc(x.id)}" data-n="${esc(x.name)}" data-cur="${x.current ? 1 : ''}">Revoca</button></div>
       <div class="muted small">IP ${esc(x.ip || '-')} · ultimo accesso ${ago(x.last_seen)} · ricordato fino al ${fmtTime(x.expires)}</div></div>`;
-  $('#dev-body').innerHTML = `<p style="margin:0 0 6px">${st}</p>
+  $('#dev-body').innerHTML = `${d.weak_password ? `<div class="alert warn" style="margin-bottom:10px">${status('warn', 'Password corta')}<span>Chi è nella tua rete può provare a indovinarla. Usane una di almeno 12 caratteri: DASH_PASSWORD nel .env, poi docker compose up -d (chiude anche tutte le sessioni aperte).</span></div>` : ''}
+    <p style="margin:0 0 6px">${st}</p>
     <p class="muted small" style="margin:0 0 10px">La prima volta che entri da un dispositivo nuovo, dopo la password arriva un codice sul Telegram della dashboard. Poi quel dispositivo resta ricordato per ${d.days} giorni (si cambia con TWOFA_REMEMBER_DAYS nel .env). Revocandolo esce subito.</p>
     ${d.available ? `<label class="switch"><input type="checkbox" id="dev-twofa" ${d.setting ? 'checked' : ''}><span class="track"></span><span>Chiedi il codice ai dispositivi nuovi</span></label>` : ''}
     <h3 class="sub-h">Dispositivi ricordati (${d.devices.length})</h3>
-    ${d.devices.length ? `<div class="rows">${d.devices.map(row).join('')}</div>` : '<p class="muted small" style="margin:0">Nessuno, per ora.</p>'}`;
+    ${d.devices.length ? `<div class="rows">${d.devices.map(row).join('')}</div>` : '<p class="muted small" style="margin:0">Nessuno, per ora.</p>'}
+    <div class="actions-row"><button class="btn sm" type="button" id="sess-revoke">Esci da tutti gli altri dispositivi</button></div>
+    <p class="muted small" style="margin:6px 0 0">Chiude subito ogni sessione aperta tranne questa: utile se temi che qualcuno abbia accesso. Anche cambiare la password le chiude tutte.</p>`;
+}
+
+async function revokeSessions() {
+  const ok = await confirmDialog({ title: 'Chiudere tutte le altre sessioni?', text: 'Tutti gli altri browser e dispositivi escono subito e devono rimettere la password. Questa sessione resta aperta.', danger: true, okLabel: 'Chiudi le altre' });
+  if (!ok) return;
+  try { await api('/api/sessions/revoke', { method: 'POST' }); toast('Tutte le altre sessioni sono state chiuse'); } catch (e) { toast(e.message, true); }
 }
 
 async function revokeDevice(b) {
@@ -2225,6 +2235,7 @@ const ACT_HELP = {
 function renderUpdatesPage() {
   const d = UPD.data;
   $('#up-bar').innerHTML = updBar(true);
+  if (!UPD.loaded) return;
   if (!d) { $('#up-projects').innerHTML = '<div class="panel empty">Per gli aggiornamenti serve Docker (DOCKER_ENABLED=true).</div>'; renderApt(); return; }
   if (d.error) { $('#up-projects').innerHTML = `<div class="panel empty">${esc(d.error)}</div>`; renderApt(); return; }
   const projs = Object.values(d.projects).filter((p) => p.name)
@@ -2461,7 +2472,7 @@ function bind() {
   $('#sched-form').onsubmit = saveSchedule;
   $('#sched-form').onchange = syncSched;
   $('#sum-send').onclick = sendSummary; $('#bk-now').onclick = backupNow;
-  $('#dev-body').onclick = (e) => { const b = e.target.closest('[data-dev]'); if (b) revokeDevice(b); };
+  $('#dev-body').onclick = (e) => { const b = e.target.closest('[data-dev]'); if (b) revokeDevice(b); if (e.target.closest('#sess-revoke')) revokeSessions(); };
   $('#dev-body').onchange = async (e) => {
     if (e.target.id !== 'dev-twofa') return;
     try { await api('/api/settings', { method: 'PUT', body: { twofa: e.target.checked } }); toast(e.target.checked ? 'Verifica in due passaggi attiva' : 'Verifica in due passaggi spenta'); }

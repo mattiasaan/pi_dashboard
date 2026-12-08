@@ -190,7 +190,7 @@ Data (`./data/metrics.db`, SQLite in WAL mode): 10-second samples for 6 hours, 1
 
 ## Security
 
-Docker socket access is root on the host. Read [SECURITY.md](SECURITY.md) before exposing anything. In short: long password, LAN and Tailscale only (or Tailscale only), never on the Internet, no plain HTTP on a network you do not trust, strict Content-Security-Policy, CSRF header on every write, password again for reboot and shutdown, login rate limit. Use `POWER_ENABLED=false` and `DOCKER_ENABLED=false` if you do not need those features.
+Docker socket access is root on the host. Read [SECURITY.md](SECURITY.md) before exposing anything. In short: long password, LAN and Tailscale only (or Tailscale only), never on the Internet, no plain HTTP on a network you do not trust, strict Content-Security-Policy, CSRF header on every write, password again for reboot and shutdown, login rate limit (per /64 network for IPv6), Telegram two-step verification, all sessions closed by changing the password or with "log out everywhere else", Tailscale Funnel requests refused, database and backups readable by root only. Use `POWER_ENABLED=false`, `PROJECT_UPDATES=false` and `DOCKER_ENABLED=false` if you do not need those features.
 
 ## API
 
@@ -235,7 +235,7 @@ Python 3.11 or newer, any OS:
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check . && pytest                       # 137 tests, no Pi or Docker needed
+ruff check . && pytest                       # 146 tests, no Pi or Docker needed
 
 DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # sample data + fake Docker
 ```

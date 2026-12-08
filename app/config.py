@@ -94,7 +94,15 @@ def _write_private(path: Path, text: str) -> None:
 
 def ensure_runtime() -> str:
     """Crea la cartella dati, risolve password e chiave di sessione."""
+    # tutto quello che la dashboard crea (database, backup, copie temporanee) è leggibile solo da root:
+    # il database contiene anche i token delle intestazioni dei controlli del Monitor
+    os.umask(0o077)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    for p in [DATA_DIR, BACKUP_DIR, *DATA_DIR.glob("metrics.db*"), *(BACKUP_DIR.glob("*.gz") if BACKUP_DIR.is_dir() else [])]:
+        try:
+            p.chmod(0o700 if p.is_dir() else 0o600)
+        except OSError:
+            pass
     global PASSWORD
     if PASSWORD.strip().lower() in PLACEHOLDER_PASSWORDS:
         print("[pi-dashboard] DASH_PASSWORD è ancora il valore d'esempio: non lo accetto. "
@@ -109,6 +117,9 @@ def ensure_runtime() -> str:
         PASSWORD = pw_file.read_text().strip()
         print(f"[pi-dashboard] DASH_PASSWORD non impostata: uso la password generata e salvata in {pw_file}. "
               "Leggila con: docker compose exec pi-dashboard cat /data/.password", flush=True)
+    if len(PASSWORD) < 12:
+        print("[pi-dashboard] Attenzione: la password è corta. Usane una di almeno 12 caratteri (DASH_PASSWORD nel .env).",
+              flush=True)
     key_file = DATA_DIR / ".secret"
     if not key_file.exists():
         _write_private(key_file, secrets.token_hex(32))

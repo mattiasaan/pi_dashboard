@@ -45,6 +45,26 @@ def is_allowed(client: str | None, nets: list | None) -> bool:
     return any(ip in n for n in nets if n.version == ip.version)
 
 
+def tailscale_path_ok(client: str | None, server: str | None, nets: list | None) -> bool:
+    """Un indirizzo 100.64.0.0/10 è di Tailscale solo se arriva davvero da Tailscale: connessione verso l'IP
+    Tailscale del Pi, oppure tramite `tailscale serve` (dal Pi stesso). Lo stesso intervallo è usato dal CGNAT
+    degli operatori: con un port forward sul router, i clienti dello stesso operatore sembrerebbero «Tailscale»."""
+    if nets is None:
+        return True
+    try:
+        ip = ipaddress.ip_address((client or "").split("%")[0])
+        srv = ipaddress.ip_address((server or "").split("%")[0])
+    except ValueError:
+        return True                        # indirizzo del server sconosciuto: decide il filtro normale
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if isinstance(srv, ipaddress.IPv6Address) and srv.ipv4_mapped:
+        srv = srv.ipv4_mapped
+    if ip.version != 4 or ip not in _CGNAT:
+        return True
+    return srv.is_loopback or (srv.version == 4 and srv in _CGNAT)
+
+
 def find_tailscale_ip(iface: str = "tailscale0", addrs: dict | None = None) -> str | None:
     """Indirizzo IPv4 100.x.y.z dell'interfaccia Tailscale, se presente."""
     addrs = psutil.net_if_addrs() if addrs is None else addrs

@@ -20,6 +20,8 @@ _stats_cache: dict[str, tuple[float, dict]] = {}
 _pool = ThreadPoolExecutor(max_workers=6)
 
 SELF_ID = os.environ.get("HOSTNAME", "")  # nel container l'hostname è l'id breve (non con network host)
+if not re.fullmatch(r"[0-9a-f]{12,64}", SELF_ID):
+    SELF_ID = ""                          # con network host è il nome del Pi: confrontarlo con gli id sarebbe un errore
 SELF_NAME = os.environ.get("SELF_CONTAINER_NAME", "pi-dashboard")
 
 

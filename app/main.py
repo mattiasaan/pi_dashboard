@@ -50,9 +50,36 @@ ALLOWED_NETS = netguard.parse_networks(config.ALLOWED_NETWORKS)
 async def only_allowed_networks(request: Request, call_next):
     """Secondo livello oltre al bind: rifiuta chi non arriva dalle reti ammesse (ALLOWED_NETWORKS)."""
     ip = request.client.host if request.client else None
-    if not netguard.is_allowed(ip, ALLOWED_NETS):
+    server = (request.scope.get("server") or (None,))[0]
+    if request.headers.get("tailscale-funnel-request"):
+        # Tailscale Funnel pubblica la pagina su Internet: la dashboard non va mai esposta così
+        return JSONResponse({"detail": "La dashboard non si apre tramite Tailscale Funnel"}, status_code=403)
+    if not netguard.is_allowed(ip, ALLOWED_NETS) or not netguard.tailscale_path_ok(ip, server, ALLOWED_NETS):
         return JSONResponse({"detail": "Accesso non consentito da questa rete"}, status_code=403)
     return await call_next(request)
+
+
+MAX_BODY = 1024 * 1024          # nessuna richiesta legittima della dashboard supera qualche KB
+
+
+class BodyLimit:
+    """Corpo delle richieste al massimo 1 MiB, anche senza login: una richiesta enorme non riempie la memoria."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] in ("POST", "PUT", "PATCH", "DELETE"):
+            h = dict(scope["headers"])
+            length = h.get(b"content-length", b"")
+            if b"chunked" in h.get(b"transfer-encoding", b"").lower():
+                return await JSONResponse({"detail": "Indica la lunghezza della richiesta"}, status_code=411)(scope, receive, send)
+            if length and (not length.isdigit() or int(length) > MAX_BODY):
+                return await JSONResponse({"detail": "Richiesta troppo grande"}, status_code=413)(scope, receive, send)
+        return await self.inner(scope, receive, send)
+
+
+app.add_middleware(BodyLimit)
 
 
 # Solo risorse della dashboard stessa: nessuno script o font esterno, nessun frame.
@@ -99,10 +126,11 @@ def _session(response: Response, device: str) -> None:
 @app.post("/api/login")
 def login(body: LoginIn, request: Request, response: Response):
     ip = request.client.host if request.client else "?"
-    if auth.too_many_fails(ip):
+    proxied = bool(request.headers.get("x-forwarded-for"))
+    if auth.too_many_fails(ip, proxied=proxied):
         raise HTTPException(429, "Troppi tentativi. Riprova tra qualche minuto.")
     if not auth.check_password(body.password):
-        auth.record_fail(ip)
+        auth.record_fail(ip, proxied)
         db.add_event("warn", "auth", f"Tentativo di accesso fallito da {ip}")
         raise HTTPException(401, "Password errata")
     auth.clear_fails(ip)
@@ -131,14 +159,15 @@ class VerifyIn(BaseModel):
 @app.post("/api/login/verify")
 def login_verify(body: VerifyIn, request: Request, response: Response):
     ip = request.client.host if request.client else "?"
-    if auth.too_many_fails(ip):
+    proxied = bool(request.headers.get("x-forwarded-for"))
+    if auth.too_many_fails(ip, proxied=proxied):
         raise HTTPException(429, "Troppi tentativi. Riprova tra qualche minuto.")
     try:
         p = twofa.verify(body.challenge, body.code)
     except LookupError as e:
         raise HTTPException(410, str(e)) from None
     except ValueError as e:
-        auth.record_fail(ip)
+        auth.record_fail(ip, proxied)
         db.add_event("warn", "auth", f"Codice di accesso sbagliato da {ip}")
         raise HTTPException(401, str(e)) from None
     auth.clear_fails(ip)
@@ -178,7 +207,7 @@ def devices_list(request: Request):
     current = auth.token_device(request.cookies.get(auth.COOKIE))
     return {"active": twofa.active(), "available": twofa.available(), "env": config.TWOFA,
             "telegram": alerts.telegram_enabled(), "setting": bool(alerts.load_settings().get("twofa", True)),
-            "days": twofa.remember_days(), "current": current,
+            "days": twofa.remember_days(), "current": current, "weak_password": len(config.PASSWORD) < 12,
             "devices": [{**d, "current": d["id"] == current} for d in db.device_list()]}
 
 
@@ -192,8 +221,20 @@ def devices_revoke(dev_id: str):
 
 
 @app.post("/api/logout")
-def logout(response: Response):
+def logout(request: Request, response: Response):
+    if request.headers.get("x-requested-with") != "pi-dashboard":     # niente uscite forzate da altri siti
+        raise HTTPException(403, "Richiesta non valida")
     response.delete_cookie(auth.COOKIE)
+    return {"ok": True}
+
+
+@app.post("/api/sessions/revoke", dependencies=api_dep)
+def sessions_revoke(request: Request, response: Response):
+    """Chiude tutte le altre sessioni aperte (per esempio se temi che qualcuno abbia il tuo cookie)."""
+    dev = auth.token_device(request.cookies.get(auth.COOKIE)) or "-"
+    auth.revoke_all()
+    _session(response, dev)                         # questa resta aperta, con la chiave nuova
+    db.add_event("warn", "auth", "Chiuse tutte le altre sessioni dalla dashboard")
     return {"ok": True}
 
 
@@ -240,6 +281,7 @@ def system_info():
     return {**system.system_info(), "version": __version__, "disks": system.disk_partitions(), "pi": collector.pi or system.pi_status(),
             "db": db.stats(), "features": {"docker": config.DOCKER_ENABLED, "power": config.POWER_ENABLED,
                                            "telegram": alerts.telegram_enabled()},
+            "weak_password": len(config.PASSWORD) < 12,
             "retention_days": config.RETENTION_DAYS, "disk_forecast": db.disk_forecast()}
 
 

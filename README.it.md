@@ -225,7 +225,7 @@ Dati (`./data/metrics.db`, SQLite in WAL): campioni a 10 s per 6 ore, medie al m
 
 ## Sicurezza
 
-L'accesso al socket Docker equivale a root sul Pi. Leggi [SECURITY.md](SECURITY.md). In breve: password lunga, solo LAN e Tailscale (o solo Tailscale), mai su Internet, niente HTTP semplice su reti di cui non ti fidi, Content-Security-Policy rigorosa, intestazione anti-CSRF su ogni scrittura, password richiesta di nuovo per riavvio e spegnimento, limite ai tentativi di login (5 ogni 5 minuti). Con `POWER_ENABLED=false` e `DOCKER_ENABLED=false` disattivi le funzioni più delicate.
+L'accesso al socket Docker equivale a root sul Pi. Leggi [SECURITY.md](SECURITY.md). In breve: password lunga, solo LAN e Tailscale (o solo Tailscale), mai su Internet, niente HTTP semplice su reti di cui non ti fidi, Content-Security-Policy rigorosa, intestazione anti-CSRF su ogni scrittura, password richiesta di nuovo per riavvio e spegnimento, limite ai tentativi di login (5 ogni 5 minuti, per IPv6 per rete /64), verifica in due passaggi con Telegram, sessioni che si chiudono tutte cambiando la password o con «Esci da tutti gli altri dispositivi», richieste da Tailscale Funnel rifiutate, database e backup leggibili solo da root. Con `POWER_ENABLED=false`, `PROJECT_UPDATES=false` e `DOCKER_ENABLED=false` disattivi le funzioni più delicate.
 
 ## API
 
@@ -237,7 +237,7 @@ Python 3.11 o superiore, qualsiasi sistema:
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check . && pytest                       # 137 test, senza Pi né Docker
+ruff check . && pytest                       # 146 test, senza Pi né Docker
 DASH_PASSWORD=test DATA_DIR=./data PORT=8099 python -m tests.dev_server   # dati di esempio e Docker simulato
 ```
 

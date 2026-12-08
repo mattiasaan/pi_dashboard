@@ -36,7 +36,11 @@ $('f2').addEventListener('submit', async (e) => {
 });
 
 // il codice si invia da solo appena ha 6 cifre (anche quando lo incolla il telefono)
-$('code').addEventListener('input', () => { if ($('code').value.replace(/\D/g, '').length === 6) $('f2').requestSubmit(); });
+$('code').addEventListener('input', () => {
+  if ($('code').value.replace(/\D/g, '').length !== 6) return;
+  const f = $('f2');
+  if (f.requestSubmit) f.requestSubmit(); else f.dispatchEvent(new Event('submit', { cancelable: true }));   // Safari vecchi
+});
 
 $('resend').addEventListener('click', async () => {
   const err = $('err2');
