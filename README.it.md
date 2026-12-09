@@ -10,7 +10,7 @@ Dashboard web scura e minimale per controllare un Raspberry Pi dal browser, in u
 
 **Storico**: grafici da 1 ora a 30 giorni di CPU, memoria, temperatura, velocità della ventola, rete, I/O, carico, frequenza e spazio disco, con media, minimo e massimo e download in CSV. I periodi senza dati (Pi spento) appaiono come interruzioni. Ogni grafico si apre **a tutto schermo** e lì si possono **sovrapporre** altre misure (per esempio CPU, temperatura e ventola insieme), ognuna con la sua scala.
 
-**Episodi di carico** (nello Storico): quando CPU o memoria restano oltre l'85% per almeno 10 minuti la dashboard lo registra con inizio, fine, media, picco e i processi che lo causavano (CPU in core, memoria usata, comando, container o servizio systemd). Gli episodi si vedono come fasce arancioni nei grafici e finiscono anche negli Eventi; un episodio interrotto da un riavvio (per esempio per la memoria esaurita) resta registrato. Soglie e durata si cambiano da **Sistema**; si conservano 90 giorni.
+**Episodi di carico** (nello Storico): quando CPU o memoria restano oltre l'85% per almeno 10 minuti la dashboard lo registra con inizio, fine, media, picco e i processi che lo causavano (CPU in core, memoria usata, comando, container o servizio systemd). Gli episodi si vedono come fasce arancioni nei grafici e finiscono anche negli Eventi; un episodio interrotto da un riavvio (per esempio per la memoria esaurita) resta registrato. Soglie e durata si cambiano da **Sistema → Avvisi**; si conservano 90 giorni.
 
 **CPU e memoria per container** (nello Storico): i container più attivi nel tempo, ogni minuto per le ultime 48 ore e come medie orarie per 30 giorni. Si vede quale progetto cresce piano piano di memoria, non solo i picchi.
 
@@ -21,7 +21,6 @@ Dashboard web scura e minimale per controllare un Raspberry Pi dal browser, in u
 - **Avvia** un container fermo con un tocco; **Rimuovi** lo elimina da Docker (solo se è fermo, come `docker rm`; volumi e immagini restano); azioni di gruppo (avvia i fermi, rimuovi i fermi, riavvia tutti, ferma tutti)
 - **Riavvio automatico** per container: se si ferma senza che l'abbia fermato la dashboard, riparte da solo (fino a 3 volte in 10 minuti, poi smette e ti avvisa)
 - Dettagli (immagine, comando, reti, cartelle, nomi delle variabili d'ambiente senza i valori), log anche in diretta
-- Spazio usato da Docker e pulizia sicura (immagini senza nome e cache di build; mai container né volumi)
 - Vista a **schede** o a **elenco** compatto; progetti **richiudibili** con il totale di CPU e RAM; a vista solo l'azione principale (Avvia o Riavvia) e il log, il resto (Dettagli, Ferma, Rimuovi, riavvio automatico, azioni sul progetto) nel menu **⋯**
 
 **Aggiornamenti** (pagina a parte): ogni 6 ore controlla, senza scaricare nulla, se nel registro c'è una versione nuova delle immagini e se il repository git di ogni progetto Compose ha commit nuovi, e quali pacchetti `apt` sono da aggiornare. Su ogni progetto ci sono azioni precise, eseguite sul Raspberry nella cartella del progetto come via SSH: **Novità** (`git fetch` e l'elenco dei commit in arrivo), **git pull**, **Scarica immagini**, **Ricostruisci**, **Applica e riavvia** (`up -d`), **Riavvia** e **Aggiorna tutto**. Ogni azione finisce nell'elenco *Attività* con il suo log, da seguire in diretta e da rileggere dopo (90 giorni). Git gira come il proprietario della cartella, quindi con le sue chiavi SSH. Funziona anche per la dashboard stessa (si riavvia da sola).
@@ -35,9 +34,9 @@ Dashboard web scura e minimale per controllare un Raspberry Pi dal browser, in u
 
 **Modalità schermo**: vista per un tablet appeso al muro (`/#schermo`), con orologio grande, schermo sempre acceso e schermo intero.
 
-**Sistema**: modello, sistema, alimentazione (sotto-tensione e throttling), velocità della ventola (Pi 5), dischi con **previsione di quando si riempiono**, rete, copia di backup del database, riavvio e spegnimento (chiedono di nuovo la password), soglie degli avvisi, pacchetti `apt` da aggiornare (solo elencati: la dashboard non li installa).
+**Sistema**, in quattro parti: **Raspberry** (modello, sistema, alimentazione con sotto-tensione e throttling, velocità della ventola sul Pi 5, rete, riavvio e spegnimento, che chiedono di nuovo la password), **Avvisi** (soglie e canali, episodi di carico, riepilogo e ore silenziose, bot Telegram), **Backup** (backup settimanale e copia del database) e **Accesso** (verifica in due passaggi, dispositivi ricordati, sessioni). Si apre direttamente una parte con l'indirizzo, per esempio `/#sistema/avvisi`.
 
-**Riepilogo, ore silenziose e backup** (in Sistema): un riepilogo su Telegram (e sul webhook) ogni giorno o ogni settimana, all'ora che scegli, con sistema, Monitor, episodi, avvisi, container, aggiornamenti ed esito del backup. Nelle ore silenziose passano solo gli avvisi critici; gli altri arrivano in un messaggio solo alla fine. Ogni settimana, 5 minuti prima del riepilogo, un backup compresso e verificato del database in `data/backups`: si tengono per un anno, poi il più vecchio si cancella. Gli orari sono quelli del Raspberry.
+**Riepilogo, ore silenziose e backup** (in Sistema → Avvisi e Sistema → Backup): un riepilogo su Telegram (e sul webhook) ogni giorno o ogni settimana, all'ora che scegli, con sistema, Monitor, episodi, avvisi, container, aggiornamenti ed esito del backup. Nelle ore silenziose passano solo gli avvisi critici; gli altri arrivano in un messaggio solo alla fine. Ogni settimana, 5 minuti prima del riepilogo, un backup compresso e verificato del database in `data/backups`: si tengono per un anno, poi il più vecchio si cancella. Gli orari sono quelli del Raspberry.
 
 **Avvisi**: temperatura, CPU, memoria, disco, sotto-tensione, throttling, container che si fermano o diventano "unhealthy", controlli del Monitor che non rispondono o diventano lenti. In dashboard, su Telegram e/o su un webhook (ntfy, Discord, Slack, Home Assistant). Scattano solo se la condizione dura abbastanza e segnalano anche il rientro.
 
@@ -45,9 +44,9 @@ Dashboard web scura e minimale per controllare un Raspberry Pi dal browser, in u
 
 **Sicurezza** (pagina a parte): accessi SSH riusciti e tentativi falliti (dai registri del Raspberry: `auth.log`, oppure `btmp` e `wtmp`/`wtmpdb`), porte aperte verso la rete e dispositivi nella rete di casa (una ricerca leggera ogni 15 minuti; nome, IP, MAC, prima e ultima volta, nomi tuoi). Avvisi, anche su Telegram, per un accesso SSH riuscito da un indirizzo mai visto, per 10 tentativi falliti in 15 minuti, per una porta nuova aperta verso la rete e per un dispositivo nuovo, con il pulsante «Lo conosco».
 
-**Dischi** (pagina a parte): salute di HDD e SSD con i dati SMART letti una volta al giorno (settori sostituiti o illeggibili, errori del cavo USB, temperatura, ore di accensione, usura degli SSD; un disco a riposo non viene svegliato), dati della scheda SD, quanto scrive ogni disco al giorno, avviso se un disco passa in sola lettura o ha errori del filesystem. E chi occupa lo spazio: per progetto, file dei container, volumi, cartelle montate e immagini, con la crescita nell'ultima settimana e i volumi che nessuno usa.
+**Dischi** (pagina a parte): salute di HDD e SSD con i dati SMART letti una volta al giorno (settori sostituiti o illeggibili, errori del cavo USB, temperatura, ore di accensione, usura degli SSD; un disco a riposo non viene svegliato), dati della scheda SD, quanto scrive ogni disco al giorno, avviso se un disco passa in sola lettura o ha errori del filesystem. La **previsione di quando si riempie** il disco di sistema. E chi occupa lo spazio: per progetto, file dei container, volumi, cartelle montate e immagini, con la crescita nell'ultima settimana e i volumi che nessuno usa; lo spazio usato da Docker e la pulizia sicura (immagini senza nome e cache di build; mai container né volumi).
 
-**Accesso**: password e, se il bot Telegram è configurato, **verifica in due passaggi**: la prima volta che entri da un dispositivo nuovo arriva un codice su Telegram; poi il dispositivo resta ricordato per 90 giorni (`TWOFA_REMEMBER_DAYS`). In **Sistema** vedi i dispositivi ricordati e puoi revocarli (escono subito).
+**Accesso**: password e, se il bot Telegram è configurato, **verifica in due passaggi**: la prima volta che entri da un dispositivo nuovo arriva un codice su Telegram; poi il dispositivo resta ricordato per 90 giorni (`TWOFA_REMEMBER_DAYS`). In **Sistema → Accesso** vedi i dispositivi ricordati e puoi revocarli (escono subito).
 
 **Ogni schermo**: telefono (barra in basso), tablet (barra laterale con icone), computer (barra laterale completa). Installabile come app (serve HTTPS).
 
@@ -67,8 +66,8 @@ Come funzionano le letture specifiche del Pi:
 - **Temperatura e frequenza**: da `/sys/class/thermal` e `cpufreq`, presenti su tutti i modelli.
 - **Alimentazione** (sotto-tensione e throttling, adesso e dall'avvio): da `get_throttled` del firmware (`vcgencmd` se c'è, altrimenti il file in sysfs). Se il kernel non lo espone, ripiega sul driver hwmon `rpi_volt`, che dà solo la **sotto-tensione in questo momento**; la dashboard ti avvisa che il resto non è disponibile.
 - **Ventola** (Active Cooler del Pi 5 o altra ventola PWM con driver hwmon): giri al minuto e percentuale, solo se presente.
-- **Memoria e CPU dei container** richiedono il cgroup della memoria. In Raspberry Pi OS Bookworm è attivo; nelle versioni più vecchie aggiungi `cgroup_enable=memory cgroup_memory=1` a `/boot/cmdline.txt` e riavvia, altrimenti la memoria dei container risulta "-".
-- Le soglie di temperatura dipendono dal modello e dal raffreddamento: i valori predefiniti sono 75 °C e 82 °C, e c'è comunque l'avviso sul throttling del firmware. Adattali in **Sistema**.
+- **Memoria dei container**: Docker la fornisce solo se il controller cgroup della memoria è acceso (se è spento, `docker info` lo segnala con «No memory limit support» e `docker stats` mostra 0B). In quel caso la dashboard la stima sommando la memoria dei processi di ogni container e la segna con «~». Per i valori esatti aggiungi `cgroup_enable=memory cgroup_memory=1` in fondo all'unica riga di `/boot/firmware/cmdline.txt` (`/boot/cmdline.txt` sui sistemi più vecchi) e riavvia.
+- Le soglie di temperatura dipendono dal modello e dal raffreddamento: i valori predefiniti sono 75 °C e 82 °C, e c'è comunque l'avviso sul throttling del firmware. Adattali in **Sistema → Avvisi**.
 
 Cosa è stato verificato: il codice è coperto da test che girano senza un Pi (sysfs e Docker sono simulati). Per le dipendenze ho controllato che esistano pacchetti pronti per arm64 e, tranne psutil, per armv7 (su armv7 psutil viene compilato dal Dockerfile: quel percorso non è stato eseguito). Il workflow di CI incluso costruisce l'immagine per amd64, arm64 e armv7. **Non è stato provato su un Raspberry reale** da chi l'ha scritto: se qualcosa non torna sul tuo modello, apri una segnalazione con l'output di `cat /proc/device-tree/model; uname -m`.
 
@@ -213,7 +212,7 @@ Tutto nel file `.env`. Dopo ogni modifica: `docker compose up -d`.
 | `SELF_IMAGE`, `SELF_CONTAINER_NAME` | `pi-dashboard:latest`, `pi-dashboard` | Immagine e container di questa dashboard. |
 | `DATA_DIR`, `HOST_ROOT` | `/data`, `/host` | Cartella dati e filesystem dell'host (sola lettura). |
 
-Le soglie degli avvisi si cambiano da **Sistema** e stanno nel database. Predefiniti: temperatura 75 °C (avviso) e 82 °C (critica), CPU oltre 90% per 120 s, memoria oltre 90%, disco oltre 90%.
+Le soglie degli avvisi si cambiano da **Sistema → Avvisi** e stanno nel database. Predefiniti: temperatura 75 °C (avviso) e 82 °C (critica), CPU oltre 90% per 120 s, memoria oltre 90%, disco oltre 90%.
 
 ## Come funziona
 
@@ -229,11 +228,11 @@ Il `docker-compose.yml` dà al container `network_mode: host` e `pid: host` (per
 
 Riavvio e spegnimento: il container non è privilegiato. Chiede a Docker di avviare per pochi secondi un container temporaneo con la stessa immagine e i permessi per entrare nei namespace di PID 1 ed eseguire `systemctl reboot` o `poweroff`.
 
-Dati (`./data/metrics.db`, SQLite in WAL): campioni a 10 s per 6 ore, medie al minuto per 30 giorni, eventi 30 giorni (si possono cancellare da **Eventi**, tutti o solo quelli del filtro), impostazioni permanenti, risultati del Monitor 7 giorni, interruzioni ed episodi di carico 90 giorni. Circa 5 MB per 30 giorni e poche scritture sulla SD. Backup: copia il file o scaricalo da **Sistema**.
+Dati (`./data/metrics.db`, SQLite in WAL): campioni a 10 s per 6 ore, medie al minuto per 30 giorni, eventi 30 giorni (si possono cancellare da **Eventi**, tutti o solo quelli del filtro), impostazioni permanenti, risultati del Monitor 7 giorni, interruzioni ed episodi di carico 90 giorni. Circa 5 MB per 30 giorni e poche scritture sulla SD. Backup: copia il file o scaricalo da **Sistema → Backup**.
 
 ## Sicurezza
 
-L'accesso al socket Docker equivale a root sul Pi. Leggi [SECURITY.md](SECURITY.md). In breve: password lunga, solo LAN e Tailscale (o solo Tailscale), mai su Internet, niente HTTP semplice su reti di cui non ti fidi, Content-Security-Policy rigorosa, intestazione anti-CSRF su ogni scrittura, password richiesta di nuovo per riavvio e spegnimento, limite ai tentativi di login (5 ogni 5 minuti, per IPv6 per rete /64), verifica in due passaggi con Telegram, sessioni che si chiudono tutte cambiando la password o con «Esci da tutti gli altri dispositivi», richieste da Tailscale Funnel rifiutate, database e backup leggibili solo da root. Con `POWER_ENABLED=false`, `PROJECT_UPDATES=false` e `DOCKER_ENABLED=false` disattivi le funzioni più delicate.
+L'accesso al socket Docker equivale a root sul Pi. Leggi [SECURITY.md](SECURITY.md). In breve: password lunga, solo LAN e Tailscale (o solo Tailscale), mai su Internet, niente HTTP semplice su reti di cui non ti fidi, Content-Security-Policy rigorosa, intestazione anti-CSRF su ogni scrittura, password richiesta di nuovo per riavvio e spegnimento, limite ai tentativi di login (5 ogni 5 minuti, per IPv6 per rete /64), verifica in due passaggi con Telegram, sessioni che si chiudono tutte cambiando la password o con «Esci dagli altri dispositivi» (Sistema → Accesso), richieste da Tailscale Funnel rifiutate, database e backup leggibili solo da root. Con `POWER_ENABLED=false`, `PROJECT_UPDATES=false` e `DOCKER_ENABLED=false` disattivi le funzioni più delicate.
 
 ## API
 
@@ -265,14 +264,14 @@ Il frontend è JavaScript semplice, senza build. Vedi [CONTRIBUTING.md](CONTRIBU
 - **Il riavvio automatico non basta.** Dopo 3 tentativi in 10 minuti si ferma e ti avvisa: guarda i log del container.
 - **In Porte e link molte porte sono "Processo di root".** Manca il permesso `SYS_PTRACE` oppure lo blocca AppArmor: la pagina dice quale dei due (vedi [Porte e link](#porte-e-link)), poi `docker compose up -d`.
 - **In Porte e link non vedo i link di Tailscale.** Tailscale deve girare sul Pi (`tailscale status`). La dashboard ne legge il socket attraverso il volume `/:/host`; se `tailscaled` ne usa un altro, mettilo in `TAILSCALE_SOCKET` con `/host` davanti. Per i container Tailscale serve `DOCKER_ENABLED=true`.
-- **La memoria dei container è "-".** Cgroup della memoria spento su un Raspberry Pi OS vecchio (vedi [Raspberry supportati](#raspberry-supportati)).
+- **La memoria dei container ha «~» davanti.** È una stima: il cgroup della memoria è spento e Docker non la fornisce (vedi [Raspberry supportati](#raspberry-supportati) per accenderlo).
 - **Non vedo "Installa app".** Serve HTTPS (variante con `tailscale serve`).
 - **«Aggiorna…» fallisce su `git pull`.** Il log dice perché. Di solito: modifiche locali nella cartella (`git status` sul Pi), oppure un repository privato via HTTPS senza credenziali salvate: usa l'indirizzo SSH (`git@github.com:...`) con la chiave del proprietario della cartella.
 - **Non vedo «Aggiorna…» su un progetto.** Serve un progetto Docker Compose con la sua cartella sul Pi: i container avviati con `docker run` si aggiornano a mano. Il motivo è scritto nella finestra del progetto.
 - **Ripristinare un backup.** `docker compose down`, `gunzip -c data/backups/raspberry-AAAAMMGG-HHMM.db.gz > data/metrics.db`, `docker compose up -d`.
-- **Il bot non risponde ai comandi.** In Sistema → «Bot Telegram» c'è il motivo. Il caso tipico: lo stesso bot è usato da un altro programma o ha un webhook impostato (Telegram consegna i messaggi a uno solo). Usa un bot dedicato alla dashboard.
+- **Il bot non risponde ai comandi.** In Sistema → Avvisi → «Bot Telegram» c'è il motivo. Il caso tipico: lo stesso bot è usato da un altro programma o ha un webhook impostato (Telegram consegna i messaggi a uno solo). Usa un bot dedicato alla dashboard.
 - **In Dischi la salute dell'HDD non c'è.** Serve l'immagine nuova della dashboard (contiene `smartctl`): «Aggiorna tutto» sul progetto pi-dashboard, oppure `docker compose up -d --build`. Alcuni adattatori USB non lasciano passare i dati SMART.
-- **Non mi arriva il codice su Telegram.** Controlla `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` (con «Invia prova Telegram» in Sistema). Per entrare intanto: `TWOFA=false` nel `.env` e `docker compose up -d`.
+- **Non mi arriva il codice su Telegram.** Controlla `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` (con «Prova Telegram» in Sistema → Avvisi). Per entrare intanto: `TWOFA=false` nel `.env` e `docker compose up -d`.
 - **Ho dimenticato la password.** Cambia `DASH_PASSWORD` nel `.env` e `docker compose up -d`. Dopo 5 errori il login si blocca 5 minuti (o riavvia il container).
 - **Uso troppo la SD?** Le scritture sono poche; aumenta `SAMPLE_INTERVAL` (per esempio `30`) per ridurle.
 

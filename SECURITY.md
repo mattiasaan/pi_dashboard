@@ -20,8 +20,8 @@ ha in pratica il controllo completo del Raspberry (root).** Tutte le difese qui 
 **Accesso**
 - Password unica; quelle d'esempio sono rifiutate e, se manca, ne viene generata una casuale. Sotto i 12 caratteri la dashboard avvisa.
 - Massimo 5 tentativi sbagliati ogni 5 minuti per indirizzo (per IPv6, per l'intera rete /64), più un limite comune per le richieste che passano da un proxy sul Pi: cambiare indirizzo a ogni tentativo non serve.
-- **Verifica in due passaggi con Telegram** (con il bot configurato): la prima volta da un dispositivo nuovo serve un codice inviato su Telegram; ogni richiesta di codice ti arriva anche come avviso, quindi sai subito se qualcuno ha la tua password. I dispositivi ricordati si vedono e si revocano in Sistema.
-- Sessioni firmate (HMAC) con una chiave che dipende anche dalla password: **cambiare `DASH_PASSWORD` chiude tutte le sessioni**. In Sistema c'è anche «Esci da tutti gli altri dispositivi».
+- **Verifica in due passaggi con Telegram** (con il bot configurato): la prima volta da un dispositivo nuovo serve un codice inviato su Telegram; ogni richiesta di codice ti arriva anche come avviso, quindi sai subito se qualcuno ha la tua password. I dispositivi ricordati si vedono e si revocano in Sistema → Accesso.
+- Sessioni firmate (HMAC) con una chiave che dipende anche dalla password: **cambiare `DASH_PASSWORD` chiude tutte le sessioni**. In Sistema → Accesso c'è anche «Esci dagli altri dispositivi».
 - Riavvio e spegnimento chiedono di nuovo la password.
 
 **Browser**
@@ -61,7 +61,7 @@ ha in pratica il controllo completo del Raspberry (root).** Tutte le difese qui 
 ## Limiti noti
 
 - Chi è già root sul Raspberry, o può usare Docker, ha comunque accesso a tutto: la dashboard non lo può impedire.
-- Una sessione rubata vale fino alla scadenza (7 giorni, `SESSION_HOURS`), a meno che tu la chiuda con «Esci da tutti gli altri dispositivi» o cambiando la password.
+- Una sessione rubata vale fino alla scadenza (7 giorni, `SESSION_HOURS`), a meno che tu la chiuda con «Esci dagli altri dispositivi» (Sistema → Accesso) o cambiando la password.
 - Una sola password, niente utenti separati.
 
 ## Segnalare un problema

@@ -93,6 +93,9 @@ def init(path=None) -> None:
     _conn.execute("PRAGMA journal_mode=WAL")
     _conn.execute("PRAGMA synchronous=NORMAL")
     _create(_conn)
+    # memoria dei container salvata come 0 quando Docker non la forniva: era «sconosciuta», non zero
+    _conn.execute("UPDATE ctr_raw SET mem = NULL WHERE mem = 0")
+    _conn.execute("UPDATE ctr_1h SET mem = NULL, mem_max = NULL WHERE mem_max = 0")
     _conn.commit()
 
 
