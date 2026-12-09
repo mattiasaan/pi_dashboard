@@ -231,10 +231,18 @@ def logout(request: Request, response: Response):
     return {"ok": True}
 
 
+def _trusted_device(dev: str | None) -> str:
+    """Il dispositivo della sessione nuova, preso dai dati della dashboard e non copiato dal cookie ricevuto."""
+    if dev and dev.startswith("s~"):                # verificato con il codice, non ricordato: un identificativo nuovo
+        return "s~" + secrets.token_urlsafe(8)
+    d = db.device_get(dev) if dev and dev != "-" else None
+    return d["id"] if d else "-"                    # «-» vale solo se la verifica in due passaggi è spenta
+
+
 @app.post("/api/sessions/revoke", dependencies=api_dep)
 def sessions_revoke(request: Request, response: Response):
     """Chiude tutte le altre sessioni aperte (per esempio se temi che qualcuno abbia il tuo cookie)."""
-    dev = auth.token_device(request.cookies.get(auth.COOKIE)) or "-"
+    dev = _trusted_device(auth.token_device(request.cookies.get(auth.COOKIE)))
     auth.revoke_all()
     _session(response, dev)                         # questa resta aperta, con la chiave nuova
     db.add_event("warn", "auth", "Chiuse tutte le altre sessioni dalla dashboard")
@@ -623,7 +631,7 @@ def backups_download(name: str):
         path = backup.path_for(name)
     except LookupError as e:
         raise HTTPException(404, str(e)) from None
-    return FileResponse(path, media_type="application/gzip", filename=name)
+    return FileResponse(path, media_type="application/gzip", filename=path.name)
 
 
 # ------------------------------------------------------------------ porte e link (Tailscale Serve/Funnel)

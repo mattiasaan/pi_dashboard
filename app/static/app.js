@@ -1207,7 +1207,6 @@ function detailHTML(d) {
   const rows = [];
   if (d.status) rows.push(['Risposta', `HTTP ${d.status}${d.content_type ? `, ${d.content_type}` : ''}${d.server ? `, server ${d.server}` : ''}`]);
   if (d.redirects) rows.push(['Indirizzo finale', `${d.url} (dopo ${d.redirects} reindirizzamenti)`]);
-  if (d.type && !d.status) rows.push(['Tipo di errore', `${d.type}${d.errno != null ? `, errno ${d.errno}` : ''}`]);
   return (rows.length ? `<dl class="kv err-kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : '')
     + (d.body ? `<details class="adv" open><summary>Cosa ha risposto il servizio</summary><pre class="err-body">${esc(prettyBody(d.body))}</pre></details>` : '');
 }

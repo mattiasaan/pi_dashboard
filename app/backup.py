@@ -1,4 +1,5 @@
 """Backup del database: una copia compressa e verificata a settimana, tenuta per un anno."""
+import errno
 import gzip
 import logging
 import re
@@ -32,13 +33,36 @@ def list_backups() -> list[dict]:
 
 
 def path_for(name: str) -> Path:
-    """Solo i file di backup della cartella: niente percorsi scritti dall'utente."""
-    if not NAME.fullmatch(name or ""):
-        raise LookupError("Backup non trovato")
-    p = folder() / name
-    if not p.is_file():
-        raise LookupError("Backup non trovato")
-    return p
+    """Il file di backup con quel nome, scelto tra quelli che ci sono nella cartella: il percorso non si costruisce mai
+    con il testo arrivato dalla richiesta."""
+    try:
+        for p in folder().iterdir():
+            if p.name == name and NAME.fullmatch(p.name) and p.is_file():
+                return p
+    except OSError:
+        pass
+    raise LookupError("Backup non trovato")
+
+
+class CheckFailed(RuntimeError):
+    """La copia del database non ha passato il controllo di integrità."""
+
+
+def _why(e: BaseException) -> str:
+    """Perché il backup non è riuscito, con parole nostre: il messaggio completo è nel log."""
+    if isinstance(e, CheckFailed):
+        text = "la copia del database non ha passato il controllo di integrità"
+    elif isinstance(e, OSError) and e.errno == errno.ENOSPC:
+        text = "spazio esaurito sul disco"
+    elif isinstance(e, PermissionError):
+        text = "permessi insufficienti sulla cartella dei backup"
+    elif isinstance(e, OSError):
+        text = "errore di lettura o scrittura dei file"
+    elif isinstance(e, sqlite3.Error):
+        text = "errore del database durante la copia"
+    else:
+        text = "errore imprevisto"
+    return text + " (dettagli nel log della dashboard)"
 
 
 def prune(now: float | None = None) -> int:
@@ -71,7 +95,7 @@ def run(reason: str = "settimanale") -> dict:
         finally:
             con.close()
         if check != "ok":
-            raise RuntimeError(f"la copia non è integra ({check})")
+            raise CheckFailed(f"la copia non è integra ({check})")
         with open(tmp, "rb") as src, gzip.open(part, "wb", compresslevel=6) as dst:
             shutil.copyfileobj(src, dst, 1024 * 1024)
         part.replace(folder() / name)
@@ -83,7 +107,7 @@ def run(reason: str = "settimanale") -> dict:
                                        f"{res['kept']} conservati{f', {removed} vecchi eliminati' if removed else ''})")
     except Exception as e:                      # niente deve fermare lo scheduler; l'errore va nel riepilogo
         log.exception("backup non riuscito")
-        res = {"ok": False, "ts": int(t0), "error": str(e)[:200], "reason": reason}
+        res = {"ok": False, "ts": int(t0), "error": _why(e), "reason": reason}
         db.add_event("crit", "system", f"Backup {reason} del database non riuscito: {res['error']}")
     finally:
         for p in (tmp, part):

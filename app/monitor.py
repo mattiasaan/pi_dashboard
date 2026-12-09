@@ -1,5 +1,6 @@
 """Monitor di raggiungibilità (stile "uptime robot"): controlli HTTP e TCP con storico, uptime, incidenti e avvisi."""
 import json
+import logging
 import re
 import socket
 import ssl
@@ -12,6 +13,8 @@ from urllib.parse import urlparse
 import httpx
 
 from . import alerts, db
+
+log = logging.getLogger("monitor")
 
 KINDS = ("http", "tcp")
 MAX_CHECKS = 50
@@ -223,14 +226,10 @@ def run_check(kind: str, target: str, timeout: float | None = None, opts: dict |
         with socket.create_connection((host.strip("[]"), int(port)), timeout=timeout):
             pass
         return Result(True, round((time.perf_counter() - t0) * 1000, 1), None)
-    except httpx.TimeoutException as e:
-        return Result(False, None, "timeout", None, {"type": e.__class__.__name__})
     except (httpx.HTTPError, OSError) as e:
-        cause = e.__cause__ or e.__context__
-        full = str(e) or e.__class__.__name__
-        if cause and str(cause) and str(cause) not in full:
-            full += f" ({cause})"
-        return Result(False, None, full[:500], None, {"type": e.__class__.__name__, "errno": getattr(e, "errno", None)})
+        text, key = describe_error(e)
+        _log_raw(target, key, e)
+        return Result(False, None, text, None, {})
 
 
 # ------------------------------------------------------------------ spiegazione degli errori e diagnosi
@@ -277,10 +276,68 @@ HINT_TEXT = {
 }
 
 
+# Errori di rete raccontati con parole nostre: nelle risposte e negli avvisi va uno di questi testi, mai il messaggio
+# grezzo dell'eccezione (può contenere dettagli interni). Il messaggio grezzo resta nel log della dashboard.
+ERROR_TEXT = {
+    "dns": "Nome non trovato (DNS)",
+    "refused": "Connessione rifiutata: nessun servizio in ascolto",
+    "unreachable": "Rete o dispositivo non raggiungibile",
+    "tls": "Errore del certificato HTTPS o di TLS",
+    "reset": "Connessione chiusa dall'altra parte",
+    "timeout": "Nessuna risposta (timeout)",
+    "other": "Errore di rete imprevisto: i dettagli sono nel log della dashboard (docker logs pi-dashboard)",
+}
+# codici di verifica di OpenSSL (X509_V_ERR_*) più comuni
+CERT_TEXT = {9: "Certificato non ancora valido", 10: "Certificato scaduto", 18: "Certificato autofirmato",
+             19: "Certificato autofirmato nella catena", 20: "Certificato di un'autorità sconosciuta",
+             21: "Certificato di un'autorità sconosciuta", 62: "Certificato fatto per un altro nome",
+             64: "Certificato fatto per un altro indirizzo IP"}
+TLS_TEXT = [(r"certificate has expired", "Certificato scaduto"), (r"self[- ]signed", "Certificato autofirmato"),
+            (r"hostname mismatch|doesn't match|IP address mismatch", "Certificato fatto per un altro nome"),
+            (r"unable to get local issuer|unknown ca", "Certificato di un'autorità sconosciuta"),
+            (r"WRONG_VERSION_NUMBER|UNSUPPORTED_PROTOCOL|PROTOCOL_VERSION|no protocols available",
+             "Il servizio non usa HTTPS su questa porta, o usa una versione di TLS troppo vecchia")]
+
+
+def describe_error(e: BaseException) -> tuple[str, str]:
+    """(testo da mostrare, tipo di errore) per un errore di rete. Il testo è sempre uno di quelli scritti qui sopra."""
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return CERT_TEXT.get(e.verify_code, ERROR_TEXT["tls"]), "tls"
+    raw = f"{e.__class__.__name__} {e} {e.__cause__ or ''} {e.__context__ or ''}"
+    key = next((k for pattern, k in HINTS if k in ERROR_TEXT and re.search(pattern, raw, re.IGNORECASE)), "other")
+    if isinstance(e, (TimeoutError, httpx.TimeoutException)):
+        key = "timeout"
+    elif isinstance(e, socket.gaierror):
+        key = "dns"
+    elif isinstance(e, ConnectionRefusedError):
+        key = "refused"
+    if key == "tls":
+        return next((t for pattern, t in TLS_TEXT if re.search(pattern, raw, re.IGNORECASE)), ERROR_TEXT["tls"]), key
+    return ERROR_TEXT[key], key
+
+
+_last_raw: dict[str, str] = {}
+
+
+def _log_raw(target: str, key: str, e: BaseException) -> None:
+    """Il messaggio completo va nel log: per gli errori imprevisti una volta ogni volta che cambia, gli altri solo in debug."""
+    raw = f"{e.__class__.__name__}: {e}" + (f" (causa: {e.__cause__ or e.__context__})" if e.__cause__ or e.__context__ else "")
+    if key == "other" and _last_raw.get(target) != raw:
+        _last_raw[target] = raw
+        log.warning("controllo %s non riuscito: %s", target, raw)
+    else:
+        log.debug("controllo %s non riuscito: %s", target, raw)
+
+
+_LABEL_KEY = {**{t: k for k, t in ERROR_TEXT.items()}, **{t: "tls" for t in CERT_TEXT.values()}, **{t: "tls" for _, t in TLS_TEXT}}
+
+
 def hint_for(err: str | None) -> str | None:
     """Una spiegazione semplice dell'errore e cosa controllare."""
     if not err:
         return None
+    if err in _LABEL_KEY:                       # uno dei nostri testi: il tipo di errore è già noto
+        return HINT_TEXT.get(_LABEL_KEY[err])
     for pattern, key in HINTS:
         if re.search(pattern, err, re.IGNORECASE):
             return HINT_TEXT[key]
@@ -344,7 +401,8 @@ def diagnose(c: dict) -> dict:
         steps.append(_step("Indirizzo", True, "È già un indirizzo IP" if literal else f"{host} → {', '.join(ips[:4])}",
                            round((time.perf_counter() - t0) * 1000, 1)))
     except (socket.gaierror, UnicodeError) as e:
-        steps.append(_step("Indirizzo", False, f"{host} non si risolve: {e}", hint=HINT_TEXT["dns"]))
+        log.info("diagnosi di %s: il nome non si risolve: %s", target, e)
+        steps.append(_step("Indirizzo", False, f"{host} non si risolve: nome non trovato (DNS)", hint=HINT_TEXT["dns"]))
         return done()
     # 2. connessione alla porta
     ok_ip, errors = None, []
@@ -359,8 +417,10 @@ def diagnose(c: dict) -> dict:
             errors.append((ip, e))
     if ok_ip is None:
         ip, e = errors[0]
-        msg = "nessuna risposta (timeout)" if isinstance(e, (socket.timeout, TimeoutError)) else (str(e) or e.__class__.__name__)
-        hint = hint_for(msg) or hint_for(str(e))
+        log.info("diagnosi di %s: connessione a %s non riuscita: %s", target, ip, e)
+        text, key = describe_error(e)
+        msg = text[0].lower() + text[1:]
+        hint = HINT_TEXT.get(key)
         if ip in _local_ips() or ip.startswith("127."):
             hint = " ".join(x for x in (hint, _port_owner_hint(port)) if x)
         steps.append(_step("Connessione", False, f"Porta {port} su {ip}: {msg}", hint=hint))
@@ -371,6 +431,7 @@ def diagnose(c: dict) -> dict:
         verify = opts.get("verify_tls", True)
         try:
             ctx = ssl.create_default_context()
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2          # niente TLS 1.0 e 1.1
             if not verify:
                 ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
             with socket.create_connection((ok_ip, port), timeout=timeout) as raw:
@@ -389,8 +450,9 @@ def diagnose(c: dict) -> dict:
                 text = f"Connessione cifrata ({version}), certificato non verificato come chiesto nelle opzioni"
             steps.append(_step("Certificato", True, text, round((time.perf_counter() - t0) * 1000, 1), data=data))
         except (ssl.SSLError, OSError, ValueError, KeyError) as e:
-            reason = getattr(e, "verify_message", None) or getattr(e, "reason", None) or str(e)
-            steps.append(_step("Certificato", False, f"Certificato non valido: {reason}", hint=HINT_TEXT["tls"]))
+            log.info("diagnosi di %s: certificato non valido: %s", target, e)
+            reason, key = describe_error(e) if isinstance(e, OSError) else (ERROR_TEXT["tls"], "tls")
+            steps.append(_step("Certificato", False, reason, hint=HINT_TEXT.get(key) or HINT_TEXT["tls"]))
             return done()
     # 4. risposta (come la vede il controllo vero)
     if kind == "http":

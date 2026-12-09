@@ -173,7 +173,8 @@ def scan() -> dict:
         try:
             projs = projects()
         except docker_api.DockerUnavailable as e:
-            out["error"] = str(e)
+            log.warning("controllo degli aggiornamenti: %s", e)
+            out["error"] = DOCKER_DOWN
             db.set_setting(STATE_KEY, out)
             return out
         imgs, seen = [], {}
@@ -195,7 +196,9 @@ def scan() -> dict:
         except (RuntimeError, TimeoutError, LookupError, docker_api.DockerUnavailable) as e:
             log.warning("controllo sull'host non riuscito: %s", e)
             git = {}
-            out["error"] = f"Controllo di git e apt non riuscito: {e}"[:200]
+            out["error"] = ("Controllo di git e apt non riuscito: " + ("ci ha messo troppo" if isinstance(e, TimeoutError)
+                            else DOCKER_DOWN[0].lower() + DOCKER_DOWN[1:] if isinstance(e, docker_api.DockerUnavailable)
+                            else "i dettagli sono nel log della dashboard"))
         for name, p in projs.items():
             imgs_p = [i for i in out["images"] if i["project"] == name]
             g = git.get(name) if p["git"] else None
@@ -390,13 +393,17 @@ def poll_jobs() -> list[dict]:
     return recorded
 
 
+DOCKER_DOWN = "Docker non raggiungibile: controlla che sia acceso e che /var/run/docker.sock sia montato nel container"
+
+
 def overview() -> dict:
     """Tutto quello che serve alla pagina: stato dei progetti, ultimo controllo, azioni in corso e cronologia."""
     try:
         projs = projects()
         error = None
     except docker_api.DockerUnavailable as e:
-        projs, error = {}, str(e)
+        log.warning("aggiornamenti: %s", e)
+        projs, error = {}, DOCKER_DOWN
     st = state()
     hist = history(limit=150)
     out = {}

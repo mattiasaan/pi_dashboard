@@ -84,3 +84,75 @@ def test_changing_the_password_closes_every_session(authed, monkeypatch):
 def test_weak_password_is_flagged(authed):
     assert authed.get("/api/devices").json()["weak_password"] is True              # «segreta» è corta
     assert authed.get("/api/system").json()["weak_password"] is True
+
+
+# ---------------------------------------------------------------- niente dettagli interni nelle risposte (CodeQL)
+def test_network_errors_are_described_with_our_words():
+    import socket
+    import ssl
+
+    from app import monitor as mon
+    secret = "/srv/segreto/config.yml"
+    for e, key in ((ConnectionRefusedError(111, f"Connection refused {secret}"), "refused"),
+                   (socket.gaierror(-2, "Name or service not known"), "dns"),
+                   (TimeoutError("timed out"), "timeout"),
+                   (OSError(f"qualcosa di strano in {secret}"), "other")):
+        text, k = mon.describe_error(e)
+        assert k == key and text == mon.ERROR_TEXT[key] and secret not in text
+        assert mon.hint_for(text) == mon.HINT_TEXT.get(key)            # i suggerimenti riconoscono i nostri testi
+    e = ssl.SSLCertVerificationError(1, "certificate verify failed")
+    e.verify_code = 10
+    assert mon.describe_error(e) == ("Certificato scaduto", "tls") and mon.hint_for("Certificato scaduto") == mon.HINT_TEXT["tls"]
+    assert "in ascolto" in mon.hint_for("[Errno 111] Connection refused")     # errori salvati prima: ancora capiti
+
+
+def test_closed_port_reports_our_text():
+    import socket
+
+    from app import monitor as mon
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    r = mon.run_check("tcp", f"127.0.0.1:{port}", timeout=5)
+    assert not r.ok and r.err == mon.ERROR_TEXT["refused"]
+
+
+def test_backup_failure_and_download_use_only_our_data(fresh_db, tmp_path, monkeypatch):
+    import sqlite3
+
+    from app import backup, db
+    monkeypatch.setattr(config, "BACKUP_DIR", tmp_path / "bk")
+
+    def boom(path):
+        raise sqlite3.OperationalError("disk I/O error in /var/lib/segreto")
+    monkeypatch.setattr(db, "backup_to", boom)
+    res = backup.run("di prova")
+    assert not res["ok"] and "segreto" not in res["error"] and "database" in res["error"]
+    f = tmp_path / "bk" / "raspberry-20261209-0855.db.gz"
+    f.write_bytes(b"x")
+    assert backup.path_for(f.name) == f                                   # il file viene dall'elenco della cartella
+    for bad in ("../raspberry-20261209-0855.db.gz", "raspberry-20261209-0855.db.gz/", ""):
+        try:
+            backup.path_for(bad)
+            raise AssertionError(bad)
+        except LookupError:
+            pass
+
+
+def test_new_session_device_comes_from_the_dashboard(fresh_db):
+    from app import db, main
+    assert main._trusted_device(None) == "-" and main._trusted_device("-") == "-"
+    assert main._trusted_device("non-esiste-1234567890") == "-"           # «-» non vale con la verifica attiva
+    s = main._trusted_device("s~abc")
+    assert s.startswith("s~") and s != "s~abc"
+    db.device_add("dispositivo-ricordato-1", "Chrome su Mac", "192.168.1.20", 1, 2 ** 40)
+    assert main._trusted_device("dispositivo-ricordato-1") == "dispositivo-ricordato-1"
+
+
+def test_updates_hide_the_docker_error_text(fresh_db, monkeypatch):
+    from app import docker_api, updates
+
+    def boom():
+        raise docker_api.DockerUnavailable("Docker non raggiungibile: Error while fetching /run/segreto.sock")
+    monkeypatch.setattr(updates, "projects", boom)
+    monkeypatch.setattr(updates, "running_jobs", lambda: [])
+    ov = updates.overview()
+    assert ov["error"] == updates.DOCKER_DOWN and "segreto" not in str(ov)

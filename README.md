@@ -119,7 +119,7 @@ Options (under *Advanced options*): accepted status codes (default `200-399`, fo
 - **Maintenance**: during an update pause a check, or a whole project, for 15 minutes, 1, 4 or 24 hours. No checks, no alerts, no incidents; it resumes by itself (or with *Resume*). The status page shows "maintenance".
 - **Muted alerts** per check: still logged in Events, not sent to Telegram or the webhook.
 - *Check all now*, and *Duplicate* in the detail view to create similar checks quickly.
-- **Clear errors**: when a check fails, the detail view shows the full error, a plain explanation of what it may be and what the service answered (the JSON of a health endpoint). **Diagnose** checks name resolution, the port, the certificate and the response step by step, stops where the problem is and says what to check; for a service on the Pi it also tells you if the container using that port is stopped.
+- **Clear errors**: when a check fails, the detail view shows what kind of error it is (name not found, connection refused, expired certificate…), a plain explanation of what it may be and what the service answered (the JSON of a health endpoint). The full technical message stays in the dashboard log (`docker logs pi-dashboard`). **Diagnose** checks name resolution, the port, the certificate and the response step by step, stops where the problem is and says what to check; for a service on the Pi it also tells you if the container using that port is stopped.
 
 **Status page** (optional). With `STATUS_PAGE=true`, `/status` shows a read-only page with the checks marked as public: name, state, uptime, a small history. No login, no addresses. It is still reachable only from `ALLOWED_NETWORKS`.
 

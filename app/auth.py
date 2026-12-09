@@ -36,7 +36,8 @@ def _signing_key() -> bytes:
     if _key is None:
         from . import db
         epoch = str(db.get_setting(EPOCH_KEY, "0"))
-        pw = hashlib.sha256(config.PASSWORD.encode()).hexdigest()
+        # impronta lenta (PBKDF2) con il segreto del Pi come sale: dalla chiave non si risale alla password
+        pw = hashlib.pbkdf2_hmac("sha256", config.PASSWORD.encode(), b"pidash-session|" + _secret, 50_000).hex()
         _key = hmac.new(_secret, f"session|{pw}|{epoch}".encode(), hashlib.sha256).digest()
     return _key
 
