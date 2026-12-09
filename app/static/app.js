@@ -187,10 +187,22 @@ function loop() {
   }
 }
 
+// Sistema è divisa in parti: #sistema/avvisi apre direttamente quella giusta, senza indirizzo si torna all'ultima vista
+const SYS_TABS = ['raspberry', 'avvisi', 'backup', 'accesso'];
+function setSysTab(key, updateHash = true) {
+  if (!SYS_TABS.includes(key)) key = 'raspberry';
+  store.set('systab', key);
+  $$('#sys-tabs button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.st === key)));
+  $$('.sys-pane').forEach((p) => { p.hidden = p.dataset.pane !== key; });
+  if (updateHash) history.replaceState(null, '', '#sistema/' + key);
+}
+
 function route() {
-  const t = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'panoramica';
+  const [h, sub] = location.hash.slice(1).split('/');
+  const t = TABS.includes(h) ? h : 'panoramica';
   const was = S.tab;
   S.tab = t;
+  if (t === 'sistema') setSysTab(SYS_TABS.includes(sub) ? sub : store.get('systab', 'raspberry'), false);
   TABS.forEach((n) => { $('#tab-' + n).hidden = n !== t; });
   $$('[data-tab]').forEach((a) => (a.dataset.tab === t ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
   $('#tb-more').classList.toggle('on', MORE_TABS.includes(t));
@@ -202,6 +214,7 @@ function route() {
   tasks.forEach((x) => { if (!x.tabs || x.tabs.includes(t)) x.last = 0; });
   if (TABS.includes(t) && typeof enter[t] === 'function') enter[t]();
   if (S.last) renderLive(S.last);
+  fillAll();                                  // le griglie nascoste non hanno colonne: si ricalcolano quando si vedono
   window.scrollTo(0, 0);
 }
 
@@ -253,7 +266,8 @@ function renderTiles(root, d) {
 
 function renderCores(root, d) {
   if (root.children.length !== d.cores.length) {
-    root.innerHTML = d.cores.map((_, i) => `<div class="core"><div class="track"><div class="fill"></div></div><div class="pct"></div><div class="idx">Core ${i}</div></div>`).join('');
+    root.classList.toggle('many', d.cores.length > 8);     // tanti core: etichette corte, se no si sovrappongono
+    root.innerHTML = d.cores.map((_, i) => `<div class="core"><div class="track"><div class="fill"></div></div><div class="pct"></div><div class="idx"><span class="w">Core </span>${i}</div></div>`).join('');
   }
   d.cores.forEach((v, i) => {
     const c = root.children[i];
@@ -304,8 +318,16 @@ function renderCtrSummary(root, max) {
   const stopped = l.filter((c) => c.status !== 'running');
   const head = `<div class="row-item"><span>${run} di ${total} in esecuzione</span>${stopped.length ? status('warn', `${stopped.length} fermi`) : status('good', 'Tutti attivi')}</div>`;
   const rows = stopped.slice(0, max).map((c) => `<div class="row-item"><span class="nm">${esc(c.name)}</span>
-    ${c.is_self ? '' : `<button class="btn sm" data-ov-start="${esc(c.name)}" ${CT.busy.has(c.name) ? 'disabled' : ''}>Avvia</button>`}</div>`).join('');
-  root.innerHTML = head + rows + (stopped.length > max ? `<div class="muted">e altri ${stopped.length - max}…</div>` : '');
+    ${c.is_self ? '' : `<button class="btn sm" data-ov-start="${esc(c.name)}" ${CT.busy.has(c.name) ? 'disabled' : ''}>Avvia</button>`}</div>`);
+  // nello spazio che resta, quelli che stanno usando di più il Raspberry
+  const busy = l.filter((c) => c.status === 'running').sort((a, b) => (b.cpu ?? -1) - (a.cpu ?? -1) || (b.mem_used ?? 0) - (a.mem_used ?? 0));
+  for (const c of busy.slice(0, Math.max(0, max - rows.length))) {
+    const right = c.health === 'unhealthy' ? status('crit', 'Non sano') : c.cpu != null || c.mem_used != null
+      ? `${c.cpu == null ? '-' : n1.format(c.cpu) + '%'} <span class="sub">${c.mem_used == null ? '' : (c.mem_est ? '~' : '') + bytes(c.mem_used, 0)}</span>`
+      : `<span class="sub">da ${esc(ctrSince(c))}</span>`;
+    rows.push(`<div class="row-item"><span class="nm">${esc(c.name)}</span><span>${right}</span></div>`);
+  }
+  root.innerHTML = head + rows.join('') + (stopped.length > max ? `<div class="muted">e altri ${stopped.length - max} fermi…</div>` : '');
 }
 
 function renderTopProcs(root, n) {
@@ -482,6 +504,7 @@ async function loadHistory() {
   renderEpisodes();
   $('[data-block="ccpu"]').hidden = $('[data-block="cmem"]').hidden = !ctr;
   if (ctr) renderCtrHistory(ctr);
+  fillRows($('#hist-grid'));
   if ($('#dlg-big').open) drawBig();
 }
 
@@ -495,9 +518,10 @@ function renderCtrHistory(d) {
     CCH.mem = makeChart($('#h-cmem'), { ...opts, yFmt: (v) => bytes(v, v < 1024 ** 3 ? 0 : 1) });
   }
   const now = Date.now() / 1000, names = Object.keys(d.series);
-  const avg = (a) => { const v = a.filter((x) => x != null); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : 0; };
+  // media dei valori noti; null se nell'intervallo non ce n'è nessuno (per esempio memoria non fornita da Docker)
+  const avg = (a) => { const v = a.filter((x) => x != null); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null; };
   for (const [key, ch, id, fmt] of [['cpu', CCH.cpu, 'ccpu', (v) => `${n0.format(v)}% di un core`], ['mem', CCH.mem, 'cmem', (v) => bytes(v, 0)]]) {
-    const top = names.map((n) => [n, avg(d.series[n][key])]).sort((a, b) => b[1] - a[1]).slice(0, CPAL.length);
+    const top = names.map((n) => [n, avg(d.series[n][key])]).filter(([, v]) => v != null).sort((a, b) => b[1] - a[1]).slice(0, CPAL.length);
     const series = top.map(([n], i) => ({ label: n, color: CPAL[i] }));
     ch.data.datasets = series.map((sr) => ({ ...dataset(sr), data: withGaps(d.t, d.series[sr.label][key], d.bucket) }));
     ch.options.scales.x.min = now - RANGE_S[histRange]; ch.options.scales.x.max = now;
@@ -505,7 +529,8 @@ function renderCtrHistory(d) {
     legend($('#lg-' + id), series);
     $('#sum-' + id).textContent = top.length
       ? `In media: ${top.slice(0, 3).map(([n, v]) => `${n} ${fmt(v)}`).join(', ')}${names.length > top.length ? ` (i ${top.length} più attivi su ${names.length})` : ''}`
-      : 'Nessun dato in questo intervallo: lo storico dei container si raccoglie ogni minuto da quando la dashboard è aggiornata.';
+      : names.length && key === 'mem' ? 'Memoria non disponibile in questo intervallo: Docker non la forniva. Ora la dashboard la stima dai processi di ogni container.'
+        : 'Nessun dato in questo intervallo: lo storico dei container si raccoglie ogni minuto da quando la dashboard è aggiornata.';
   }
 }
 
@@ -541,9 +566,9 @@ function renderEpisodes() {
   const rule = !s ? '' : (s.ep_cpu === s.ep_mem ? `CPU o memoria oltre ${s.ep_cpu}%` : `CPU oltre ${s.ep_cpu}% o memoria oltre ${s.ep_mem}%`)
     + ` per almeno ${s.ep_minutes} ${s.ep_minutes === 1 ? 'minuto' : 'minuti'}`;
   $('#ep-sub').textContent = l.length ? `${l.length} in questo intervallo` : '';
-  if (s && !s.episodes) { $('#ep-list').innerHTML = '<p class="muted" style="margin:0">La registrazione degli episodi è spenta: la riattivi in <a class="link" href="#sistema">Sistema</a>.</p>'; return; }
+  if (s && !s.episodes) { $('#ep-list').innerHTML = '<p class="muted" style="margin:0">La registrazione degli episodi è spenta: la riattivi in <a class="link" href="#sistema/avvisi">Sistema → Avvisi</a>.</p>'; return; }
   if (!l.length) {
-    $('#ep-list').innerHTML = `<p class="muted" style="margin:0">Nessun episodio in questo intervallo. Viene registrato quando ${rule ? esc(rule) : 'CPU o memoria restano alte a lungo'}, con i processi che lo causavano. Soglie in <a class="link" href="#sistema">Sistema</a>.</p>`;
+    $('#ep-list').innerHTML = `<p class="muted" style="margin:0">Nessun episodio in questo intervallo. Viene registrato quando ${rule ? esc(rule) : 'CPU o memoria restano alte a lungo'}, con i processi che lo causavano. Soglie in <a class="link" href="#sistema/avvisi">Sistema → Avvisi</a>.</p>`;
     return;
   }
   const shown = EP.all ? l : l.slice(0, 5);
@@ -677,15 +702,24 @@ function ctrTags(c) {
   return t.join('');
 }
 
+// memoria di un container; «~» quando è stimata dai suoi processi perché Docker non la fornisce
+const MEM_EST_TIP = 'Stima: somma della memoria dei processi del container. Docker non la fornisce: sul Raspberry succede '
+  + 'quando il controller cgroup della memoria è spento (si accende con cgroup_enable=memory cgroup_memory=1 in /boot/firmware/cmdline.txt e un riavvio).';
+function ctrMem(c, tag = 'span') {
+  if (c.mem_used == null) return `<${tag}>-</${tag}>`;
+  return c.mem_est ? `<${tag} title="${esc(MEM_EST_TIP)}">~${bytes(c.mem_used, 0)}</${tag}>` : `<${tag}>${bytes(c.mem_used, 0)}</${tag}>`;
+}
+
 function ctrCard(c) {
   const run = !isStopped(c), bad = ctrProblem(c);
   const since = ctrSince(c);
   const meta = [run ? (since ? `In esecuzione da ${since}` : 'In esecuzione') : since === 'mai avviato' ? 'Mai avviato' : `Fermo da ${since}`];
   if (c.ports.length) meta.push(`Porte: ${c.ports.map(ctrPortHTML).join(', ')}`);
-  const memPct = c.mem_limit && c.mem_used != null ? Math.min(100, c.mem_used / c.mem_limit * 100) : 0;
+  const lim = c.mem_limit || S.info?.mem_total;           // senza limite (o senza cgroup della memoria): la RAM del Raspberry
+  const memPct = lim && c.mem_used != null ? Math.min(100, c.mem_used / lim * 100) : 0;
   const res = run ? `<div class="ctr-res">
       <div><div class="k"><span>CPU</span><b>${c.cpu == null ? '-' : n1.format(c.cpu) + '%'}</b></div><div class="bar"><span style="width:${Math.min(100, c.cpu || 0)}%;background:var(--s1)"></span></div></div>
-      <div><div class="k"><span>Memoria</span><b>${c.mem_used == null ? '-' : bytes(c.mem_used, 0)}</b></div><div class="bar"><span style="width:${memPct}%"></span></div></div></div>` : '';
+      <div><div class="k"><span>Memoria</span>${ctrMem(c, 'b')}</div><div class="bar"><span style="width:${memPct}%"></span></div></div></div>` : '';
   const tags = ctrTags(c);
   return `<article class="panel ctr ${run ? '' : 'stopped'} ${bad ? 'down-bad' : ''}">
     <div class="ctr-top"><div><div class="ctr-name">${esc(c.name)}</div><div class="ctr-img">${esc(c.image)}</div></div>${ctrStatus(c)}</div>
@@ -698,10 +732,11 @@ function ctrCard(c) {
 function ctrRow(c) {
   const run = !isStopped(c);
   return `<tr class="${ctrProblem(c) ? 'bad' : ''} ${run ? '' : 'stopped'}">
-    <td><div class="ctr-name">${esc(c.name)}</div><div class="ctr-img">${esc(c.image)}</div><div class="show-sm">${ctrStatus(c)}</div>${ctrTags(c) ? `<div class="tags">${ctrTags(c)}</div>` : ''}</td>
+    <td><div class="ctr-name">${esc(c.name)}</div><div class="ctr-img">${esc(c.image)}</div>
+      <div class="show-sm">${ctrStatus(c)}${run && (c.cpu != null || c.mem_used != null) ? ` <span class="muted small">· CPU ${c.cpu == null ? '-' : n1.format(c.cpu) + '%'} · ${ctrMem(c)}</span>` : ''}</div>${ctrTags(c) ? `<div class="tags">${ctrTags(c)}</div>` : ''}</td>
     <td class="hide-sm">${ctrStatus(c)}</td>
     <td class="num hide-sm">${run && c.cpu != null ? n1.format(c.cpu) + '%' : '-'}</td>
-    <td class="num hide-sm">${run && c.mem_used != null ? bytes(c.mem_used, 0) : '-'}</td>
+    <td class="num hide-sm">${run ? ctrMem(c) : '-'}</td>
     <td class="hide-md muted">${ctrSince(c)}</td>
     <td class="hide-md">${c.ports.map(ctrPortHTML).join(', ') || '<span class="muted">-</span>'}</td>
     <td class="row-acts"><div>${ctrMainActs(c)}${ctrMenuBtn(c)}</div></td></tr>`;
@@ -957,7 +992,10 @@ function imgLine(i) {
   const st = i.update ? status('warn', 'Versione nuova disponibile') : i.local_build ? '<span class="muted">Costruita sul Raspberry: si aggiorna con il codice</span>'
     : i.pinned ? '<span class="muted">Fissata a una versione precisa</span>' : i.error ? `<span class="muted" title="${esc(i.error)}">Non verificabile</span>`
       : i.update === false ? status('good', 'Aggiornata') : '<span class="muted">Da controllare</span>';
-  return `<div class="row-item"><span class="nm" title="${esc(i.ref)}">${esc(i.service || i.container)} <span class="sub">${esc(i.ref)}</span></span><span>${st}</span></div>`;
+  // il digest @sha256:… è lunghissimo: se ne mostrano i primi caratteri, il riferimento intero resta nel suggerimento
+  const ref = String(i.ref || '').replace(/@sha256:([0-9a-f]{10})[0-9a-f]+/, '@sha256:$1…');
+  return `<div class="img-row"><div class="img-top"><b>${esc(i.service || i.container)}</b><span>${st}</span></div>
+    <div class="img-ref" title="${esc(i.ref)}">${esc(ref)}</div></div>`;
 }
 
 function renderApt() {
@@ -1741,9 +1779,10 @@ const ALERT_FIELDS = [
   ['mem_high', 'Memoria alta (%)'], ['disk_high', 'Disco quasi pieno (%)'],
 ];
 const ALERT_FLAGS = [
-  ['power_alerts', 'Avvisa su sotto-tensione e throttling'], ['container_alerts', 'Avvisa se un container si ferma'],
-  ['monitor_alerts', 'Avvisa se un controllo del Monitor non risponde'], ['telegram', 'Invia gli avvisi anche su Telegram'], ['webhook', 'Invia gli avvisi anche al webhook'],
+  ['power_alerts', 'Sotto-tensione e throttling'], ['container_alerts', 'Un container si ferma'],
+  ['monitor_alerts', 'Un controllo del Monitor non risponde'],
 ];
+const ALERT_CHANNELS = [['telegram', 'Su Telegram'], ['webhook', 'Al webhook']];
 // episodi di carico dello Storico: soglie a parte, perché registrano senza avvisare
 const EP_FIELDS = [['ep_cpu', 'CPU oltre (%)'], ['ep_mem', 'Memoria oltre (%)'], ['ep_minutes', 'Per almeno (minuti)']];
 
@@ -1787,9 +1826,6 @@ async function loadSystem() {
     <dt>Kernel</dt><dd>${esc(d.kernel)} (${esc(d.arch)})</dd><dt>Core</dt><dd>${d.cores}</dd><dt>Memoria</dt><dd>${bytes(d.mem_total)}</dd>
     <dt>Ultimo avvio</dt><dd>${fmtTime(d.boot_time)}</dd><dt>Versione dashboard</dt><dd>${esc(d.version)}</dd>`;
   $('#sys-pi').innerHTML = piRows(d.pi);
-  $('#sys-disks').innerHTML = d.disks.map((x) => `<div class="row-line"><div class="top"><span>${esc(x.mount)} <span class="muted">${esc(x.device)}, ${esc(x.fstype)}</span></span><span>${bytes(x.used)} di ${bytes(x.total)}, ${n0.format(x.percent)}%</span></div>
-    <div class="bar ${barCls(x.percent)}"><span style="width:${x.percent}%"></span></div></div>`).join('') || '<div class="muted">Nessun disco rilevato.</div>';
-  $('#sys-forecast').textContent = forecastText(d.disk_forecast);
   $('#sys-net').innerHTML = d.interfaces.map((i) => `<div class="row-line"><div class="top"><span>${esc(i.name)}</span>${i.up ? status('good', 'Attiva') : status('off', 'Non attiva')}</div>
     <div class="muted">${i.ipv4.map(esc).join(', ') || 'Nessun indirizzo IPv4'}${i.mac ? `, ${esc(i.mac)}` : ''}${i.speed ? `, ${i.speed} Mbit/s` : ''}</div></div>`).join('') || '<div class="muted">Nessuna interfaccia.</div>';
   $('#sys-db').innerHTML = `<dt>Campioni recenti</dt><dd>${n0.format(d.db.metrics_raw)} (ogni 10 s, ultime ore)</dd>
@@ -1801,23 +1837,31 @@ async function loadSystem() {
   $('#host').textContent = d.hostname; $('#model').textContent = d.model;
 
   const a = st.alerts; S.thresholds = a;
+  const num = ([k, l]) => `<div class="field"><label for="a-${k}">${l}</label><input type="number" inputmode="numeric" id="a-${k}" name="${k}" value="${a[k]}" step="1" required></div>`;
+  const flag = ([k, l]) => {
+    const off = (k === 'telegram' && !st.telegram_configured) || (k === 'webhook' && !st.webhook_configured);
+    return `<label class="switch"><input type="checkbox" name="${k}" ${a[k] ? 'checked' : ''} ${off ? 'disabled' : ''}><span class="track"></span><span>${l}${off ? ' <span class="muted small">(non configurato)</span>' : ''}</span></label>`;
+  };
   if (!$('#alert-form').contains(document.activeElement)) {
-    const num = ([k, l]) => `<div class="field"><label for="a-${k}">${l}</label><input type="number" inputmode="numeric" id="a-${k}" name="${k}" value="${a[k]}" step="1" required></div>`;
-    const flag = ([k, l]) => `<label class="check switch"><input type="checkbox" name="${k}" ${a[k] ? 'checked' : ''} ${(k === 'telegram' && !st.telegram_configured) || (k === 'webhook' && !st.webhook_configured) ? 'disabled' : ''}><span class="track"></span><span>${l}</span></label>`;
-    $('#alert-fields').innerHTML = ALERT_FIELDS.map(num).join('') + `<div style="grid-column:1/-1">${ALERT_FLAGS.map(flag).join('')}</div>`
-      + `<div class="form-sub"><h3>Episodi di carico</h3><p class="muted small">Nello <a class="link" href="#storico">Storico</a>: CPU o memoria alte a lungo, con i processi che le causavano. Si registrano negli Eventi, senza avvisi.</p></div>`
-      + EP_FIELDS.map(num).join('') + `<div style="grid-column:1/-1">${flag(['episodes', 'Registra gli episodi di carico'])}</div>`;
+    $('#alert-fields').innerHTML = `<div class="form-grid keep2">${ALERT_FIELDS.map(num).join('')}</div>
+      <h3 class="sub-h">Avvisa anche quando</h3><div class="switches">${ALERT_FLAGS.map(flag).join('')}</div>
+      <h3 class="sub-h">Oltre che negli Eventi, gli avvisi arrivano</h3><div class="switches">${ALERT_CHANNELS.map(flag).join('')}</div>`;
+  }
+  if (!$('#ep-form').contains(document.activeElement)) {
+    $('#ep-fields').innerHTML = `<p class="muted small" style="margin:0 0 12px">CPU o memoria alte a lungo, con i processi che le causavano: si vedono nello <a class="link" href="#storico">Storico</a> e negli Eventi, senza avvisi.</p>
+      <div class="form-grid three">${EP_FIELDS.map(num).join('')}</div><div class="switches">${flag(['episodes', 'Registra gli episodi di carico'])}</div>`;
   }
   $('#tg-note').textContent = st.telegram_configured ? 'Telegram collegato' : 'Telegram non configurato';
   $('#tg-test').disabled = !st.telegram_configured;
   $('#wh-test').hidden = !st.webhook_configured;
 }
 
+// soglie e canali, oppure episodi di carico: ogni modulo salva solo i suoi campi
 async function saveAlerts(e) {
   e.preventDefault();
   const body = {};
-  $$('#alert-form input').forEach((i) => { if (i.disabled) return; body[i.name] = i.type === 'checkbox' ? i.checked : Number(i.value); });
-  try { const d = await api('/api/settings', { method: 'PUT', body }); S.thresholds = d.alerts; toast('Soglie salvate'); }
+  $$('input', e.target).forEach((i) => { if (i.disabled) return; body[i.name] = i.type === 'checkbox' ? i.checked : Number(i.value); });
+  try { const d = await api('/api/settings', { method: 'PUT', body }); S.thresholds = d.alerts; toast('Salvato'); document.activeElement?.blur(); }
   catch (err) { toast(err.message, true); }
 }
 
@@ -1825,14 +1869,15 @@ async function loadDockerUsage() {
   const body = $('#dk-body'); $('#dk-calc').disabled = true; body.innerHTML = '<p class="muted" style="margin:0">Calcolo in corso…</p>';
   try {
     const u = await api('/api/docker/usage');
-    const line = (k, v, extra = '') => `<div class="row-item"><span>${k}</span><span>${v}${extra ? ` <span class="sub">${extra}</span>` : ''}</span></div>`;
-    body.innerHTML = line('Immagini', bytes(u.images.size), `${u.images.count}, inutilizzate ${bytes(u.images.unused_size)}`)
-      + line('Container', bytes(u.containers.size), `${u.containers.count}`) + line('Volumi', bytes(u.volumes.size), `${u.volumes.count}`)
-      + line('Cache di build', bytes(u.build_cache.size), `recuperabile ${bytes(u.build_cache.reclaimable)}`)
-      + `<div class="actions-row" style="margin-top:4px">
+    const box = (k, v, sub) => `<div class="mini"><span>${k}</span><b>${v}</b><span class="sub">${sub}</span></div>`;
+    const prunable = u.images.dangling_count || u.build_cache.reclaimable;
+    body.innerHTML = `<div class="minis">${box('Immagini', bytes(u.images.size), `${u.images.count}, inutilizzate ${bytes(u.images.unused_size)}`)
+      + box('Container', bytes(u.containers.size), `${u.containers.count}, file scritti dentro`) + box('Volumi', bytes(u.volumes.size), `${u.volumes.count}`)
+      + box('Cache di build', bytes(u.build_cache.size), `recuperabile ${bytes(u.build_cache.reclaimable)}`)}</div>
+      <div class="actions-row">
         ${u.images.dangling_count ? `<button class="btn sm" data-prune="images">Rimuovi immagini senza nome (${bytes(u.images.dangling_size)})</button>` : ''}
-        ${u.build_cache.reclaimable ? `<button class="btn sm" data-prune="build_cache">Svuota cache di build (${bytes(u.build_cache.reclaimable)})</button>` : ''}</div>
-        <p class="muted" style="margin:6px 0 0;font-size:12.5px">La pulizia non tocca container né volumi.</p>`;
+        ${u.build_cache.reclaimable ? `<button class="btn sm" data-prune="build_cache">Svuota cache di build (${bytes(u.build_cache.reclaimable)})</button>` : ''}
+        <span class="muted small">${prunable ? 'La pulizia non tocca container né volumi.' : 'Niente da pulire: nessuna immagine senza nome né cache recuperabile.'}</span></div>`;
   } catch (e) { body.innerHTML = `<p class="muted" style="margin:0">${esc(e.message)}</p>`; }
   $('#dk-calc').disabled = false;
 }
@@ -1875,35 +1920,42 @@ function renderSchedule() {
   $('#sched-sub').textContent = `Ora del Raspberry ${d.local_time}, ${d.tz}`;
   if (!$('#sched-form').contains(document.activeElement)) {
     const opt = (v, l, cur) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${l}</option>`;
-    $('#sched-fields').innerHTML = `<div class="form-grid">
+    $('#sched-fields').innerHTML = `<div class="form-grid three">
         <div class="field"><label for="sc-summary">Riepilogo su Telegram</label><select id="sc-summary" name="summary">${opt('off', 'Spento', s.summary)}${opt('daily', 'Ogni giorno', s.summary)}${opt('weekly', 'Ogni settimana', s.summary)}</select></div>
+        <div class="field"><label for="sc-day">Giorno</label><select id="sc-day" name="summary_day">${DAYS.map((n, i) => opt(i, n, s.summary_day)).join('')}</select></div>
         <div class="field"><label for="sc-time">Alle</label><input type="time" id="sc-time" name="summary_time" value="${esc(s.summary_time)}" required></div>
-        <div class="field"><label for="sc-day">Giorno del riepilogo settimanale e del backup</label><select id="sc-day" name="summary_day">${DAYS.map((n, i) => opt(i, n, s.summary_day)).join('')}</select></div>
       </div>
-      <label class="switch"><input type="checkbox" name="backup" ${s.backup ? 'checked' : ''}><span class="track"></span><span>Backup settimanale del database, 5 minuti prima del riepilogo (si tengono per un anno)</span></label>
-      <label class="switch"><input type="checkbox" name="quiet" id="sc-quiet" ${s.quiet ? 'checked' : ''}><span class="track"></span><span>Ore silenziose: passano solo gli avvisi critici, gli altri arrivano tutti insieme alla fine</span></label>
-      <div class="form-grid" data-quiet>
+      <p class="muted small field-note">Il giorno vale per il riepilogo settimanale e per il backup, che parte 5 minuti prima.</p>
+      <div class="switches"><label class="switch"><input type="checkbox" name="quiet" id="sc-quiet" ${s.quiet ? 'checked' : ''}><span class="track"></span><span>Ore silenziose: passano solo gli avvisi critici, gli altri arrivano tutti insieme alla fine</span></label></div>
+      <div class="form-grid keep2" data-quiet>
         <div class="field"><label for="sc-qs">Dalle</label><input type="time" id="sc-qs" name="quiet_start" value="${esc(s.quiet_start)}"></div>
         <div class="field"><label for="sc-qe">Alle</label><input type="time" id="sc-qe" name="quiet_end" value="${esc(s.quiet_end)}"></div>
       </div>`;
     syncSched();
   }
-  const info = [];
-  info.push(s.summary === 'off' ? 'Riepilogo spento.' : `Prossimo riepilogo: ${fmtWhen(d.next.summary)}.${d.telegram || d.webhook ? '' : ' Telegram non è configurato: il riepilogo resta qui sotto e negli Eventi.'}`);
-  info.push(s.backup ? `Prossimo backup: ${fmtWhen(d.next.backup)}.` : 'Backup automatico spento.');
+  const info = [s.summary === 'off' ? 'Riepilogo spento.' : `Prossimo riepilogo: ${fmtWhen(d.next.summary)}.${d.telegram || d.webhook ? '' : ' Telegram non è configurato: il riepilogo resta qui sotto e negli Eventi.'}`];
   if (d.quiet_now) info.push('Ore silenziose in corso.');
+  const sl = d.summary_last;
+  $('#sum-info').innerHTML = `<p class="muted small" style="margin:0">${info.map(esc).join(' ')}</p>
+    ${sl ? `<details class="adv"><summary>Ultimo riepilogo (${fmtPi(sl.local)}${sl.sent.length ? `, inviato su ${esc(sl.sent.join(' e '))}` : ', non inviato'})</summary><pre class="sum-pre">${esc(sl.text)}</pre></details>` : ''}`;
+
+  $('#bk-set').innerHTML = `<div class="switches"><label class="switch"><input type="checkbox" id="bk-on" ${s.backup ? 'checked' : ''}><span class="track"></span><span>Backup automatico ogni settimana (si tengono per un anno)</span></label></div>
+    <p class="muted small" style="margin:2px 0 12px">${s.backup ? `Prossimo: ${esc(fmtWhen(d.next.backup))}, 5 minuti prima del riepilogo, così il riepilogo ne riporta l'esito. Giorno e ora si scelgono in <a class="link" href="#sistema/avvisi">Avvisi</a>.` : 'Spento: si fanno solo a mano, con il pulsante qui sotto.'}</p>`;
   const bl = d.backup_last;
   const last = !bl ? '<span class="muted">Nessun backup ancora.</span>'
     : bl.ok ? status('good', `Ultimo backup ${fmtPi(bl.local)}, ${bytes(bl.size)}`) : status('crit', `Ultimo backup non riuscito (${fmtPi(bl.local)}): ${bl.error || 'errore'}`);
   const row = (b) => `<div class="row-item"><span class="nm">${fmtPi(b.local)} <span class="sub">${bytes(b.size)}</span></span><a class="btn sm" href="/api/backups/${encodeURIComponent(b.name)}" download>Scarica</a></div>`;
   const bk = d.backups;
-  const sl = d.summary_last;
-  $('#bk-list').innerHTML = `<p class="muted small" style="margin:0 0 10px">${info.map(esc).join(' ')}</p>
-    <p style="margin:0 0 8px">${last}</p>
+  $('#bk-list').innerHTML = `<p style="margin:0 0 8px">${last}</p>
     ${bk.length ? `<div class="rows">${bk.slice(0, 3).map(row).join('')}</div>
       ${bk.length > 3 ? `<details class="adv"><summary>Tutti i backup (${bk.length})</summary><div class="rows">${bk.slice(3).map(row).join('')}</div></details>` : ''}` : ''}
-    <p class="muted small" style="margin:10px 0 0">Cartella: <code>${esc(d.backup_dir)}</code> (sul Raspberry <code>./data/backups</code>, se non l'hai cambiata). Per ripristinarne uno: ferma la dashboard, scompattalo con <code>gunzip</code> e mettilo al posto di <code>data/metrics.db</code>.</p>
-    ${sl ? `<details class="adv"><summary>Ultimo riepilogo (${fmtPi(sl.local)}${sl.sent.length ? `, inviato su ${esc(sl.sent.join(' e '))}` : ', non inviato'})</summary><pre class="sum-pre">${esc(sl.text)}</pre></details>` : ''}`;
+    <details class="adv"><summary>Dove sono e come si ripristinano</summary><p class="muted small" style="margin:4px 0 0">Cartella: <code>${esc(d.backup_dir)}</code> (sul Raspberry <code>./data/backups</code>, se non l'hai cambiata). Per ripristinarne uno: ferma la dashboard, scompattalo con <code>gunzip</code> e mettilo al posto di <code>data/metrics.db</code>.</p></details>`;
+}
+
+async function setBackup(on) {
+  try { await api('/api/settings', { method: 'PUT', body: { backup: on } }); toast(on ? 'Backup settimanale attivo' : 'Backup settimanale spento'); }
+  catch (e) { toast(e.message, true); }
+  loadSchedule();
 }
 
 async function saveSchedule(e) {
@@ -1943,9 +1995,7 @@ async function loadDevices() {
     <p class="muted small" style="margin:0 0 10px">La prima volta che entri da un dispositivo nuovo, dopo la password arriva un codice sul Telegram della dashboard. Poi quel dispositivo resta ricordato per ${d.days} giorni (si cambia con TWOFA_REMEMBER_DAYS nel .env). Revocandolo esce subito.</p>
     ${d.available ? `<label class="switch"><input type="checkbox" id="dev-twofa" ${d.setting ? 'checked' : ''}><span class="track"></span><span>Chiedi il codice ai dispositivi nuovi</span></label>` : ''}
     <h3 class="sub-h">Dispositivi ricordati (${d.devices.length})</h3>
-    ${d.devices.length ? `<div class="rows">${d.devices.map(row).join('')}</div>` : '<p class="muted small" style="margin:0">Nessuno, per ora.</p>'}
-    <div class="actions-row"><button class="btn sm" type="button" id="sess-revoke">Esci da tutti gli altri dispositivi</button></div>
-    <p class="muted small" style="margin:6px 0 0">Chiude subito ogni sessione aperta tranne questa: utile se temi che qualcuno abbia accesso. Anche cambiare la password le chiude tutte.</p>`;
+    ${d.devices.length ? `<div class="rows">${d.devices.map(row).join('')}</div>` : '<p class="muted small" style="margin:0">Nessuno, per ora.</p>'}`;
 }
 
 async function revokeSessions() {
@@ -2069,7 +2119,37 @@ function applyLayout(page) {
     el.draggable = editing;
     if (editing) el.insertAdjacentHTML('afterbegin', layCtl(page, id, !LAY_FIXED.has(id)));
   }
+  fillRows(root);
 }
+
+// Righe rimaste a metà (schede nascoste, numero dispari, una 2x1 che non entra): la scheda prima del vuoto si allarga
+// fino al bordo, così non restano buchi. Simula il posizionamento del CSS (grid-auto-flow: row dense) con le colonne
+// di adesso, quindi va ricalcolato quando cambia la larghezza. In «Personalizza» si vedono le grandezze vere.
+function fillRows(root) {
+  if (!root) return;
+  const blocks = [...root.children].filter((el) => el.dataset.block);
+  blocks.forEach((el) => { el.style.gridColumn = ''; });
+  if (LAY.editing) return;
+  const cols = getComputedStyle(root).gridTemplateColumns.split(' ').filter(Boolean).length;
+  if (cols < 2) return;                       // telefono (una colonna) o sezione nascosta
+  const grid = [], placed = [];
+  for (const el of blocks) {
+    if (el.hidden || getComputedStyle(el).display === 'none') continue;
+    const span = el.classList.contains('span-all') ? cols : Math.min(cols, el.classList.contains('span2') ? 2 : 1);
+    let r = 0, c = 0;
+    for (;; r++) {
+      grid[r] ||= Array(cols).fill(null);
+      for (c = 0; c + span <= cols && grid[r].slice(c, c + span).some(Boolean); c++);
+      if (c + span <= cols) break;
+    }
+    const it = { el, span, base: span };
+    for (let i = 0; i < span; i++) grid[r][c + i] = it;
+    placed.push(it);
+  }
+  for (const row of grid) for (let c = 1; c < cols; c++) if (!row[c] && row[c - 1]) { row[c - 1].span++; row[c] = row[c - 1]; }
+  for (const it of placed) if (it.span !== it.base) it.el.style.gridColumn = `span ${it.span}`;
+}
+const fillAll = () => { fillRows($('#ov-grid')); fillRows($('#hist-grid')); };
 
 function layRefresh(page) { if (page === 'monitor') renderChecks(); else applyLayout(page); }
 
@@ -2220,7 +2300,7 @@ function drawBig() {
 }
 
 // ------------------------------------------------------------------ pagina Aggiornamenti: azioni precise e il loro log
-const UPP = { job: null, timer: null, filter: '', follow: true, wasRunning: false };
+const UPP = { job: null, timer: null, filter: '', follow: true, wasRunning: false, imgsOpen: new Set() };   // imgsOpen: elenchi aperti, restano aperti agli aggiornamenti
 const ACT_SHORT = { fetch: 'Novità', pull: 'git pull', images: 'Scarica immagini', build: 'Ricostruisci', up: 'Applica e riavvia', restart: 'Riavvia', full: 'Aggiorna tutto' };
 const ACT_HELP = {
   fetch: 'Scarica le informazioni dal repository e mostra i commit in arrivo, senza cambiare niente.',
@@ -2258,8 +2338,10 @@ function upCard(p) {
   return `<article class="panel up-card${st.available ? ' has-upd' : ''}" id="up-${esc(p.name)}">
     <div class="up-top"><div class="up-name"><h2>${esc(p.name)}</h2><div class="muted small" title="${esc(p.config_files.join(', '))}">${esc(p.working_dir)}</div></div>${head}</div>
     <dl class="up-facts"><dt>Codice</dt><dd>${g?.behind ? status('warn', code) : esc(code)}</dd>
-      <dt>Immagini</dt><dd>${newImgs ? status('warn', newImgs === 1 ? '1 immagine nuova' : `${newImgs} immagini nuove`) : p.images.length ? 'nessuna novità' : '-'}
-        ${p.images.length ? `<details class="adv inline"><summary>dettagli</summary><div class="rows">${p.images.map(imgLine).join('')}</div></details>` : ''}</dd>
+      <dt>Immagini</dt><dd>${!p.images.length ? '-' : `<details class="imgs"${UPP.imgsOpen.has(p.name) ? ' open' : ''} data-imgs="${esc(p.name)}">
+        <summary>${newImgs ? status('warn', newImgs === 1 ? '1 immagine nuova' : `${newImgs} immagini nuove`) : '<span>nessuna novità</span>'}
+          <span class="imgs-more">${p.images.length === 1 ? '1 immagine' : `${p.images.length} immagini`}<svg class="ic"><use href="#i-chev"/></svg></span></summary>
+        <div class="img-list">${p.images.map(imgLine).join('')}</div></details>`}</dd>
       ${p.last ? `<dt>Ultima azione</dt><dd><button type="button" class="linkbtn" data-job="${esc(p.last.name)}">${esc(ACT_SHORT[p.last.action] || p.last.action)}, ${fmtTime(p.last.ended || p.last.started)}</button> ${p.last.ok ? status('good', 'riuscita') : status('crit', 'fallita')}</dd>` : ''}</dl>
     ${p.updatable ? `<div class="up-acts">${acts.map((a) => `<button type="button" class="btn sm${a === 'full' && st.available ? ' primary' : ''}" data-up-act="${a}" data-up-p="${esc(p.name)}" ${run ? 'disabled' : ''} title="${esc(ACT_HELP[a])}">${ACT_SHORT[a]}</button>`).join('')}</div>`
       : `<p class="muted small" style="margin:8px 0 0">${esc(p.why || '')}</p>`}
@@ -2320,7 +2402,7 @@ async function runAction(name, action) {
 }
 
 // ------------------------------------------------------------------ sicurezza della rete di casa
-const SEC = { data: null };
+const SEC = { data: null, allPorts: false };
 const scopeName = (sc) => (sc.includes('all') ? 'tutte le reti' : sc.map((x) => ({ lan: 'rete di casa', tailscale: 'Tailscale' }[x] || x)).join(' e '));
 
 async function loadSecurity() {
@@ -2348,7 +2430,7 @@ function renderSecurity() {
   $('#ssh-src').textContent = d.ssh.source ? `da ${d.ssh.source}` : '';
   $('#ssh-body').innerHTML = (!d.ssh.source ? '<p class="muted small" style="margin:0 0 10px">Non trovo i registri degli accessi del Raspberry (/var/log/auth.log, btmp, wtmp o wtmpdb).</p>' : '')
     + `<h3 class="sub-h" style="margin-top:0">Accessi riusciti</h3>`
-    + (d.ssh.ok.length ? `<div class="rows">${d.ssh.ok.slice(0, 8).map((e) => `<div class="row-item"><span class="nm">${esc(e.user)} <span class="sub">da ${esc(e.ip)}${e.how ? `, ${esc(e.how)}` : ''}</span></span><span class="sub">${fmtTime(e.ts)}</span></div>`).join('')}</div>`
+    + (d.ssh.ok.length ? `<div class="rows">${d.ssh.ok.slice(0, 5).map((e) => `<div class="row-item"><span class="nm">${esc(e.user)} <span class="sub">da ${esc(e.ip)}${e.how ? `, ${esc(e.how)}` : ''}</span></span><span class="sub">${fmtTime(e.ts)}</span></div>`).join('')}</div>`
       : '<p class="muted small" style="margin:0">Nessuno negli ultimi 30 giorni.</p>')
     + `<h3 class="sub-h">Tentativi falliti nelle ultime 24 ore</h3>`
     + (d.ssh.top.length ? `<div class="rows">${d.ssh.top.map((x) => `<div class="row-line"><div class="top"><span>${esc(x.ip)}</span><span>${n0.format(x.count)} <span class="sub">tentativi, l'ultimo ${ago(x.last)}</span></span></div>
@@ -2356,9 +2438,16 @@ function renderSecurity() {
       : '<p class="muted small" style="margin:0">Nessuno.</p>')
     + `<p class="muted small" style="margin:10px 0 0">Accessi falliti alla dashboard nelle ultime 24 ore: ${n0.format(d.dashboard_failed_24h)}.</p>`;
 
-  $('#sp-body').innerHTML = d.ports.length ? `<div class="rows">${d.ports.map((p) => `<div class="row-line"><div class="top"><span><b>${esc(p.key)}</b> ${p.new ? '<span class="tag warn">nuova</span>' : ''}</span>
-      ${p.new ? `<button class="btn sm" type="button" data-port-ok="${esc(p.key)}">Va bene</button>` : `<span class="sub">${p.first ? `dal ${fmtTime(p.first)}` : ''}</span>`}</div>
-      <div class="muted small">${esc(p.owner)}${p.project && p.project !== p.owner ? ` · progetto ${esc(p.project)}` : ''} · raggiungibile da ${esc(scopeName(p.scope))}</div></div>`).join('')}</div>`
+  // le nuove in cima; le altre in una tabella compatta, accorciata se sono tante
+  const ports = [...d.ports].sort((a, b) => b.new - a.new), MAXP = 8;
+  const shown = SEC.allPorts ? ports : ports.slice(0, Math.max(MAXP, newPorts.length));
+  const day = (ts) => new Date(ts * 1000).toLocaleDateString('it-IT', { day: '2-digit', month: 'short' });
+  $('#sp-body').innerHTML = ports.length ? `<div class="tbl-wrap"><table class="sp-tbl"><tbody>${shown.map((p) => `<tr class="${p.new ? 'bad' : ''}">
+      <td class="sp-key"><b>${esc(p.key)}</b>${p.new ? ' <span class="tag warn">nuova</span>' : ''}</td>
+      <td class="wrap">${esc(p.owner)}${p.project && p.project !== p.owner && p.project !== 'Sistema' ? ` <span class="muted">· ${esc(p.project)}</span>` : ''}</td>
+      <td class="muted hide-sm">${esc(scopeName(p.scope))}</td>
+      <td class="num">${p.new ? `<button class="btn sm" type="button" data-port-ok="${esc(p.key)}">Va bene</button>` : `<span class="muted small">${p.first ? `dal ${day(p.first)}` : ''}</span>`}</td></tr>`).join('')}</tbody></table></div>
+    ${ports.length > shown.length || SEC.allPorts ? `<button type="button" class="linkbtn sp-more" data-sp-all>${SEC.allPorts ? 'Mostra meno' : `Mostra tutte (${ports.length})`}</button>` : ''}`
     : '<p class="muted" style="margin:0">Nessuna porta aperta verso la rete.</p>';
 
   $('#lan-sub').textContent = d.lan.running ? 'ricerca in corso…' : d.lan.last ? `ultima ricerca ${ago(d.lan.last)}${d.lan.nets.length ? ` in ${d.lan.nets.join(', ')}` : ''}` : 'mai cercato';
@@ -2435,8 +2524,9 @@ function diskCard(x) {
       <div class="muted small">${esc(sm.model || x.model || '')}</div></div>${st}</div>
     ${(sm.issues || []).length ? `<ul class="dsk-issues">${sm.issues.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}
     ${facts.length ? `<dl class="kv dsk-kv">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : ''}
-    ${x.partitions.map((p) => `<div class="row-line"><div class="top"><span>${esc(p.mount)} <span class="muted">${esc(p.fstype)}</span></span><span>${bytes(p.used)} di ${bytes(p.total)}</span></div>
-      <div class="bar ${barCls(p.percent)}"><span style="width:${p.percent}%"></span></div></div>`).join('')}${note}</article>`;
+    ${x.partitions.map((p) => `<div class="row-line"><div class="top"><span>${esc(p.mount)} <span class="muted">${esc(p.fstype)}</span></span><span>${bytes(p.used)} di ${bytes(p.total)}, ${n0.format(p.percent)}%</span></div>
+      <div class="bar ${barCls(p.percent)}"><span style="width:${p.percent}%"></span></div>
+      ${p.mount === '/' ? `<div class="muted small">${esc(forecastText(DSK.data?.forecast))}</div>` : ''}</div>`).join('')}${note}</article>`;
 }
 
 function renderDisks() {
@@ -2467,7 +2557,7 @@ function renderDisks() {
   };
   $('#space-body').innerHTML = `<div class="tbl-wrap"><table><thead><tr><th>Progetto</th><th class="num">Totale</th><th class="num hide-sm">Dati</th><th class="num hide-sm">Immagini</th><th class="num">In 7 giorni</th></tr></thead>
       <tbody>${sp.projects.map(row).join('')}</tbody></table></div>
-    <p class="muted small" style="margin:8px 0 0">Tocca un progetto per vedere container, volumi e cartelle. «Dati» sono i file scritti dai container, i volumi e le cartelle montate; le immagini sono condivise tra i progetti che le usano.${sp.build_cache ? ` Cache di build: ${bytes(sp.build_cache)} (si svuota da Sistema).` : ''}</p>
+    <p class="muted small" style="margin:8px 0 0">Tocca un progetto per vedere container, volumi e cartelle. «Dati» sono i file scritti dai container, i volumi e le cartelle montate; le immagini sono condivise tra i progetti che le usano.${sp.build_cache ? ` Cache di build: ${bytes(sp.build_cache)} (si svuota qui sotto, in «Spazio usato da Docker»).` : ''}</p>
     ${sp.orphans.length ? `<h3 class="sub-h">Volumi che nessun container usa</h3><div class="rows">${sp.orphans.map((v) => `<div class="row-item"><span class="nm">${esc(v.name)}</span><span>${v.size == null ? '-' : bytes(v.size)}</span></div>`).join('')}</div>
       <p class="muted small" style="margin:6px 0 0">Se non ti servono più si eliminano con <code>docker volume rm nome</code> (i dati si perdono).</p>` : ''}`;
 }
@@ -2489,6 +2579,9 @@ async function logout() { await api('/api/logout', { method: 'POST' }).catch(() 
 function bind() {
   $('#logout').onclick = logout; $('#logout2').onclick = logout;
   $('#tb-more').onclick = () => $('#dlg-more').showModal(); $('#more-close').onclick = () => $('#dlg-more').close();
+  $('#more-logout').onclick = logout;
+  $$('#sys-tabs button').forEach((b) => (b.onclick = () => setSysTab(b.dataset.st)));
+  let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(fillAll, 150); });
   // chiude le finestre toccando lo sfondo
   $$('dialog.sheet').forEach((dlg) => dlg.addEventListener('click', (e) => {
     if (e.target !== dlg || dlg.id === 'dlg-confirm') return;
@@ -2583,7 +2676,7 @@ function bind() {
   };
 
   bindPorts();
-  $('#alert-form').onsubmit = saveAlerts;
+  $('#alert-form').onsubmit = saveAlerts; $('#ep-form').onsubmit = saveAlerts;
   $('#wh-test').onclick = () => api('/api/settings/test-webhook', { method: 'POST' }).then(() => toast('Messaggio inviato')).catch((e) => toast(e.message, true));
   $('#tg-test').onclick = () => api('/api/settings/test-telegram', { method: 'POST' }).then(() => toast('Messaggio inviato')).catch((e) => toast(e.message, true));
   $('#btn-reboot').onclick = () => power('reboot'); $('#btn-shutdown').onclick = () => power('shutdown');
@@ -2636,6 +2729,13 @@ function bind() {
   $('#sched-form').onsubmit = saveSchedule;
   $('#sched-form').onchange = syncSched;
   $('#sum-send').onclick = sendSummary; $('#bk-now').onclick = backupNow;
+  $('#bk-set').onchange = (e) => { if (e.target.id === 'bk-on') setBackup(e.target.checked); };
+  $('#sess-revoke').onclick = revokeSessions;
+  // elenchi delle immagini aperti: restano aperti quando la pagina si aggiorna ('toggle' non risale: in cattura)
+  $('#up-projects').addEventListener('toggle', (e) => {
+    const d = e.target.closest?.('details[data-imgs]');
+    if (d) { if (d.open) UPP.imgsOpen.add(d.dataset.imgs); else UPP.imgsOpen.delete(d.dataset.imgs); }
+  }, true);
   // sicurezza e dischi
   $('#tab-sicurezza').addEventListener('click', async (e) => {
     const po = e.target.closest('[data-port-ok]'), dv = e.target.closest('[data-dev-ok]'), dm = e.target.closest('[data-dev-menu]');
@@ -2644,6 +2744,7 @@ function bind() {
       if (dv) { await api(`/api/security/devices/${encodeURIComponent(dv.dataset.devOk)}`, { method: 'PUT', body: { known: true } }); loadSecurity(); }
     } catch (err) { toast(err.message, true); }
     if (dm) devMenu(dm, dm.dataset.devMenu);
+    if (e.target.closest('[data-sp-all]')) { SEC.allPorts = !SEC.allPorts; renderSecurity(); }
     if (e.target.closest('#lan-scan')) { await api('/api/security/scan', { method: 'POST' }).catch((x) => toast(x.message, true)); toast('Ricerca dei dispositivi avviata'); setTimeout(loadSecurity, 1500); setTimeout(loadSecurity, 12000); }
   });
   $('#sec-set').onchange = async (e) => {
@@ -2664,7 +2765,7 @@ function bind() {
     try { await api('/api/settings', { method: 'PUT', body: { tg_commands: e.target.checked } }); toast(e.target.checked ? 'Comandi da Telegram attivi' : 'Comandi da Telegram spenti'); } catch (err) { toast(err.message, true); }
     setTimeout(loadTgBot, 800);
   };
-  $('#dev-body').onclick = (e) => { const b = e.target.closest('[data-dev]'); if (b) revokeDevice(b); if (e.target.closest('#sess-revoke')) revokeSessions(); };
+  $('#dev-body').onclick = (e) => { const b = e.target.closest('[data-dev]'); if (b) revokeDevice(b); };
   $('#dev-body').onchange = async (e) => {
     if (e.target.id !== 'dev-twofa') return;
     try { await api('/api/settings', { method: 'PUT', body: { twofa: e.target.checked } }); toast(e.target.checked ? 'Verifica in due passaggi attiva' : 'Verifica in due passaggi spenta'); }
@@ -2706,9 +2807,9 @@ async function boot() {
   every(120000, '*', () => { if (S.tab !== 'container' && S.tab !== 'aggiornamenti') loadUpdates(); });
   every(10000, 'eventi', loadEvents);
   every(5000, ['panoramica', 'schermo'], loadTop);
-  every(15000, ['panoramica', 'schermo'], () => loadContainers(false));
+  every(15000, ['panoramica', 'schermo'], () => loadContainers());
   every(15000, ['panoramica', 'schermo'], loadChecks);
-  every(30000, '*', () => { if (S.tab !== 'container') loadContainers(false); if (S.tab !== 'monitor') loadChecks(); });
+  every(30000, '*', () => { if (!['container', 'panoramica', 'schermo'].includes(S.tab)) loadContainers(false); if (S.tab !== 'monitor') loadChecks(); });
   api('/api/settings').then((d) => { S.thresholds = d.alerts; }).catch(() => {});
   api('/api/system').then((d) => { S.info = d; $('#host').textContent = d.hostname; $('#model').textContent = d.model; $('#ret-days').textContent = d.retention_days; $('#k-host').textContent = d.hostname; }).catch(() => {});
   await Promise.all([seedLive(), loadLayout()]);

@@ -58,15 +58,49 @@ def calc_cpu_percent(st: dict) -> float:
     return 0.0
 
 
-def calc_mem(st: dict) -> tuple[int, int]:
-    """(usata, limite) come docker stats: usage - cache inattiva."""
+def calc_mem(st: dict) -> tuple[int | None, int]:
+    """(usata, limite) come docker stats: usage - cache inattiva. Usata è None se Docker non la fornisce
+    (sul Raspberry succede quando il controller cgroup della memoria è spento: docker stats mostra 0B / 0B)."""
     try:
         m = st["memory_stats"]
         stats = m.get("stats", {})
         cache = stats.get("inactive_file", stats.get("total_inactive_file", stats.get("cache", 0)))
         return max(m["usage"] - cache, 0), m.get("limit", 0)
     except (KeyError, TypeError):
-        return 0, 0
+        return None, 0
+
+
+PROC = "/proc"                                  # radice di procfs (cambia solo nei test)
+PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
+_CONTAINER_ID = re.compile(r"[0-9a-f]{64}")
+_proc_mem: tuple[float, dict] = (-1e9, {})
+
+
+def proc_memory() -> dict[str, int]:
+    """Memoria (RSS) dei processi di ogni container, per id completo: la stima usata quando Docker non dà la memoria.
+    Con pid: host la dashboard vede i processi di tutti i container; la memoria condivisa conta più volte."""
+    global _proc_mem
+    now = time.monotonic()
+    if now - _proc_mem[0] < 10:
+        return _proc_mem[1]
+    out: dict[str, int] = {}
+    try:
+        pids = [x for x in os.listdir(PROC) if x.isdigit()]
+    except OSError:
+        pids = []
+    for pid in pids:
+        try:
+            with open(os.path.join(PROC, pid, "cgroup"), errors="replace") as f:
+                m = _CONTAINER_ID.search(f.read())
+            if not m:
+                continue
+            with open(os.path.join(PROC, pid, "statm")) as f:
+                rss = int(f.read().split()[1]) * PAGE_SIZE
+        except (OSError, ValueError, IndexError):
+            continue
+        out[m.group(0)] = out.get(m.group(0), 0) + rss
+    _proc_mem = (now, out)
+    return out
 
 
 _prev_cpu: dict[str, tuple[float, int]] = {}   # id -> (istante, nanosecondi di CPU usati)
@@ -140,6 +174,11 @@ def list_containers(with_stats: bool = True) -> list[dict]:
     if with_stats and running:
         for c, s in zip(running, _pool.map(_stats_for, running)):
             stats[c.id] = s
+        if any(s.get("mem_used") is None for s in stats.values()):
+            est = proc_memory()
+            for cid, s in stats.items():
+                if s.get("mem_used") is None and est.get(cid):
+                    stats[cid] = {**s, "mem_used": est[cid], "mem_est": True}     # copia: la cache resta com'era
     out = []
     for c in containers:
         tags = c.image.tags if c.image else []
@@ -153,7 +192,7 @@ def list_containers(with_stats: bool = True) -> list[dict]:
             "started_at": c.attrs.get("State", {}).get("StartedAt"),
             "restart_policy": (c.attrs.get("HostConfig", {}).get("RestartPolicy") or {}).get("Name") or "no",
             "ports": _ports(c), "cpu": s.get("cpu"), "mem_used": s.get("mem_used"),
-            "mem_limit": s.get("mem_limit"), "is_self": _is_self(c),
+            "mem_limit": s.get("mem_limit"), "mem_est": bool(s.get("mem_est")), "is_self": _is_self(c),
             "project": (c.labels or {}).get("com.docker.compose.project"),
             "service": (c.labels or {}).get("com.docker.compose.service"),
             "finished_at": c.attrs.get("State", {}).get("FinishedAt"),

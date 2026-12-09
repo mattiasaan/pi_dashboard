@@ -190,7 +190,33 @@ def test_docker_stats_formulas():
           "memory_stats": {"usage": 500, "limit": 1000, "stats": {"inactive_file": 100}}}
     assert docker_api.calc_cpu_percent(st) == 40.0
     assert docker_api.calc_mem(st) == (400, 1000)
-    assert docker_api.calc_cpu_percent({}) == 0.0 and docker_api.calc_mem({}) == (0, 0)
+    assert docker_api.calc_cpu_percent({}) == 0.0 and docker_api.calc_mem({}) == (None, 0)
+    # cgroup della memoria spento (Raspberry senza cgroup_enable=memory): niente memory_stats, memoria sconosciuta
+    assert docker_api.calc_mem({"memory_stats": {}}) == (None, 0)
+
+
+def test_container_memory_estimated_from_processes(tmp_path, monkeypatch):
+    cid, other = "a" * 64, "b" * 64
+    for pid, cg, pages in ((10, f"0::/system.slice/docker-{cid}.scope", 100), (11, f"0::/docker/{cid}", 50),
+                           (12, f"0::/system.slice/docker-{other}.scope", 7), (13, "0::/system.slice/ssh.service", 999)):
+        d = tmp_path / str(pid)
+        d.mkdir()
+        (d / "cgroup").write_text(cg + "\n")
+        (d / "statm").write_text(f"5000 {pages} 30 1 0 40 0\n")
+    (tmp_path / "self").mkdir()
+    monkeypatch.setattr(docker_api, "PROC", str(tmp_path))
+    monkeypatch.setattr(docker_api, "PAGE_SIZE", 4096)
+    monkeypatch.setattr(docker_api, "_proc_mem", (-1e9, {}))
+    assert docker_api.proc_memory() == {cid: 150 * 4096, other: 7 * 4096}
+
+
+def test_zero_container_memory_becomes_unknown(tmp_path):
+    db.init(tmp_path / "m.db")
+    db.insert_ctr(1000, [("a", 1.0, 0), ("b", 2.0, 5000)])
+    db.rollup_ctr_hour(0)
+    db.init(tmp_path / "m.db")                  # al riavvio gli zeri salvati prima diventano «sconosciuti»
+    h = db.ctr_history(3600, now=1100)
+    assert h["series"]["a"]["mem"] == [None] and h["series"]["b"]["mem"] == [5000]
 
 
 def test_signal_guards():

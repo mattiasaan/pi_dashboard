@@ -69,9 +69,9 @@
 
     <!-- PANORAMICA -->
     <section class="tab" id="tab-panoramica" hidden>
-      <div class="page-head"><div><h1>Panoramica</h1>
-      <p class="lead">Stato in tempo reale, aggiornato ogni 2 secondi.</p></div>
-      <button class="btn sm ghost lay-toggle" type="button" data-lay-edit="panoramica"><svg class="ic"><use href="#i-layout"/></svg>Personalizza</button></div>
+      <div class="page-head"><h1>Panoramica</h1>
+        <button class="btn sm ghost lay-toggle" type="button" data-lay-edit="panoramica" aria-label="Personalizza la pagina" title="Personalizza la pagina"><svg class="ic"><use href="#i-layout"/></svg><span class="lb">Personalizza</span></button></div>
+      <p class="lead">Stato in tempo reale, aggiornato ogni 2 secondi.</p>
       <div class="lay-bar" data-lay-bar="panoramica" hidden></div>
       <div class="grid lay-grid lay3" id="ov-grid" data-lay-root="panoramica">
         <div class="lay-block span-all" data-block="tiles"><div class="grid g4" id="tiles"></div></div>
@@ -102,7 +102,11 @@
 
     <!-- STORICO -->
     <section class="tab" id="tab-storico" hidden>
-      <h1>Storico</h1>
+      <div class="page-head"><h1>Storico</h1>
+        <div class="page-acts">
+          <button class="btn sm ghost" id="csv" type="button" title="Scarica i dati dell'intervallo in CSV"><span class="lb">Scarica </span>CSV</button>
+          <button class="btn sm ghost lay-toggle" type="button" data-lay-edit="storico" aria-label="Personalizza la pagina" title="Personalizza la pagina"><svg class="ic"><use href="#i-layout"/></svg><span class="lb">Personalizza</span></button>
+        </div></div>
       <p class="lead" id="hist-lead">Le misure vengono salvate nel database e conservate per <span id="ret-days">30</span> giorni.</p>
       <div class="toolbar">
         <div class="seg scroll" id="range" role="group" aria-label="Intervallo">
@@ -112,9 +116,6 @@
           <button type="button" data-r="7d" aria-pressed="false">7 giorni</button>
           <button type="button" data-r="30d" aria-pressed="false">30 giorni</button>
         </div>
-        <span class="grow"></span>
-        <button class="btn ghost lay-toggle" type="button" data-lay-edit="storico"><svg class="ic"><use href="#i-layout"/></svg>Personalizza</button>
-        <button class="btn" id="csv" type="button">Scarica CSV</button>
       </div>
       <div class="lay-bar" data-lay-bar="storico" hidden></div>
       <div class="panel lay-block" id="ep-panel" data-block="episodes">
@@ -232,7 +233,8 @@
 
     <!-- MONITOR -->
     <section class="tab" id="tab-monitor" hidden>
-      <h1>Monitor</h1>
+      <div class="page-head"><h1>Monitor</h1>
+        <button class="btn sm ghost lay-toggle" type="button" data-lay-edit="monitor" aria-label="Personalizza la pagina" title="Personalizza la pagina"><svg class="ic"><use href="#i-layout"/></svg><span class="lb">Personalizza</span></button></div>
       <p class="lead">Controlla che Internet, i tuoi siti, le tue API (health endpoint) e gli altri dispositivi rispondano. Ricevi un avviso quando uno smette di rispondere, quando diventa lento e quando torna a posto. Durante un aggiornamento mettilo in manutenzione: niente avvisi.</p>
       <div class="toolbar">
         <div class="seg scroll" id="chk-filter" role="group" aria-label="Filtra controlli">
@@ -242,7 +244,6 @@
         </div>
         <input type="search" id="chk-q" placeholder="Cerca controllo o progetto" aria-label="Cerca controlli" class="grow-min">
         <span class="grow"></span>
-        <button class="btn ghost lay-toggle" type="button" data-lay-edit="monitor"><svg class="ic"><use href="#i-layout"/></svg>Personalizza</button>
         <button class="btn" id="chk-runall" type="button">Controlla tutti ora</button>
         <button class="btn primary" id="chk-add" type="button">Aggiungi controllo</button>
       </div>
@@ -256,14 +257,18 @@
       <h1>Sicurezza</h1>
       <p class="lead">Chi entra nel Raspberry via SSH, quali porte sono aperte verso la rete e quali dispositivi ci sono nella rete di casa. Ti avviso (anche su Telegram) quando succede qualcosa di nuovo.</p>
       <div class="grid g4" id="sec-sum"></div>
-      <div class="sec-layout mt">
-        <div class="panel"><div class="panel-head"><h2>Accessi SSH</h2><span class="sub" id="ssh-src"></span></div><div id="ssh-body"></div></div>
-        <div class="panel"><div class="panel-head"><h2>Porte aperte verso la rete</h2><a class="sub link" href="#porte">Tutte le porte</a></div><div id="sp-body"></div></div>
+      <div class="cols2 mt">
+        <div class="stack">
+          <div class="panel"><div class="panel-head"><h2>Accessi SSH</h2><span class="sub" id="ssh-src"></span></div><div id="ssh-body"></div></div>
+          <div class="panel"><div class="panel-head"><h2>Avvisi di sicurezza</h2></div><div id="sec-set"></div></div>
+        </div>
+        <div class="stack">
+          <div class="panel"><div class="panel-head"><h2>Porte aperte verso la rete</h2><a class="sub link" href="#porte">Tutte le porte</a></div><div id="sp-body"></div></div>
+        </div>
       </div>
       <div class="panel mt"><div class="panel-head"><h2>Dispositivi nella rete di casa</h2>
         <div class="gact"><span class="sub" id="lan-sub"></span><button class="btn sm" id="lan-scan" type="button">Cerca adesso</button></div></div>
         <div id="lan-body"></div></div>
-      <div class="panel mt"><div class="panel-head"><h2>Avvisi</h2></div><div id="sec-set"></div></div>
     </section>
 
     <!-- DISCHI -->
@@ -276,54 +281,92 @@
       <div class="panel mt"><div class="panel-head"><h2>Chi occupa lo spazio</h2>
         <div class="gact"><span class="sub" id="space-sub"></span><button class="btn sm" id="space-run" type="button">Ricalcola</button></div></div>
         <div id="space-body"></div></div>
+      <div class="panel mt"><div class="panel-head"><h2>Spazio usato da Docker</h2>
+        <div class="gact"><span class="sub">immagini, container, volumi e cache</span><button class="btn sm" id="dk-calc" type="button">Calcola</button></div></div>
+        <div id="dk-body"><p class="muted" style="margin:0">Premi «Calcola»: ci vuole qualche secondo. Da qui puoi anche liberare spazio (immagini senza nome e cache di build).</p></div></div>
     </section>
 
     <!-- SISTEMA -->
     <section class="tab" id="tab-sistema" hidden>
       <h1>Sistema</h1>
-      <p class="lead">Informazioni sul Raspberry, alimentazione, dischi, rete e impostazioni.</p>
-      <div class="masonry">
-        <div class="panel"><div class="panel-head"><h2>Dispositivo</h2></div><dl class="kv" id="sys-info"></dl></div>
-        <div class="panel"><div class="panel-head"><h2>Alimentazione e frequenza</h2></div><div class="rows" id="sys-pi"></div></div>
-        <div class="panel"><div class="panel-head"><h2>Dischi</h2></div><div class="rows" id="sys-disks"></div><p class="muted forecast" id="sys-forecast"></p></div>
-        <div class="panel"><div class="panel-head"><h2>Rete</h2></div><div class="rows" id="sys-net"></div></div>
-        <div class="panel"><div class="panel-head"><h2>Spazio usato da Docker</h2><button class="btn sm" id="dk-calc" type="button">Calcola</button></div>
-          <div id="dk-body" class="rows"><p class="muted" style="margin:0">Il calcolo può richiedere qualche secondo.</p></div></div>
-        <div class="panel"><div class="panel-head"><h2>Soglie degli avvisi e degli episodi</h2><span class="sub" id="tg-note"></span></div>
-          <form id="alert-form">
-            <div class="form-grid" id="alert-fields"></div>
+      <p class="lead">Il Raspberry, gli avvisi, i backup e l'accesso alla dashboard. Dischi e spazio occupato sono nella sezione <a class="link" href="#dischi">Dischi</a>.</p>
+      <div class="toolbar">
+        <div class="seg scroll" id="sys-tabs" role="group" aria-label="Parti di Sistema">
+          <button type="button" data-st="raspberry" aria-pressed="true">Raspberry</button>
+          <button type="button" data-st="avvisi" aria-pressed="false">Avvisi</button>
+          <button type="button" data-st="backup" aria-pressed="false">Backup</button>
+          <button type="button" data-st="accesso" aria-pressed="false">Accesso</button>
+        </div>
+      </div>
+
+      <div class="cols2 sys-pane" data-pane="raspberry">
+        <div class="stack">
+          <div class="panel"><div class="panel-head"><h2>Dispositivo</h2></div><dl class="kv" id="sys-info"></dl></div>
+          <div class="panel"><div class="panel-head"><h2>Rete</h2></div><div class="rows" id="sys-net"></div></div>
+        </div>
+        <div class="stack">
+          <div class="panel"><div class="panel-head"><h2>Alimentazione e frequenza</h2></div><div class="rows" id="sys-pi"></div></div>
+          <div class="panel"><div class="panel-head"><h2>Riavvio e spegnimento</h2></div>
+            <p class="muted small" style="margin:0">Chiedono di nuovo la password della dashboard.</p>
             <div class="actions-row">
-              <button class="btn primary" type="submit">Salva soglie</button>
-              <button class="btn" type="button" id="tg-test">Invia prova Telegram</button>
-              <button class="btn" type="button" id="wh-test" hidden>Invia prova webhook</button>
-            </div>
-          </form>
+              <button class="btn" id="btn-reboot" type="button">Riavvia il Raspberry</button>
+              <button class="btn danger" id="btn-shutdown" type="button">Spegni il Raspberry</button>
+            </div></div>
         </div>
-        <div class="panel"><div class="panel-head"><h2>Riepilogo, ore silenziose e backup</h2><span class="sub" id="sched-sub"></span></div>
-          <form id="sched-form"><div id="sched-fields"></div>
+      </div>
+
+      <div class="cols2 sys-pane" data-pane="avvisi" hidden>
+        <div class="stack">
+          <div class="panel"><div class="panel-head"><h2>Soglie e canali</h2><span class="sub" id="tg-note"></span></div>
+            <form id="alert-form"><div id="alert-fields"></div>
+              <div class="actions-row">
+                <button class="btn primary" type="submit">Salva</button>
+                <button class="btn" type="button" id="tg-test">Prova Telegram</button>
+                <button class="btn" type="button" id="wh-test" hidden>Prova webhook</button>
+              </div></form></div>
+          <div class="panel"><div class="panel-head"><h2>Episodi di carico</h2></div>
+            <form id="ep-form"><div id="ep-fields"></div>
+              <div class="actions-row"><button class="btn primary" type="submit">Salva</button></div></form></div>
+        </div>
+        <div class="stack">
+          <div class="panel"><div class="panel-head"><h2>Riepilogo e ore silenziose</h2><span class="sub" id="sched-sub"></span></div>
+            <form id="sched-form"><div id="sched-fields"></div>
+              <div class="actions-row">
+                <button class="btn primary" type="submit">Salva</button>
+                <button class="btn" type="button" id="sum-send">Invia il riepilogo ora</button>
+              </div></form>
+            <div id="sum-info" class="mt"></div></div>
+          <div class="panel"><div class="panel-head"><h2>Bot Telegram</h2></div>
+            <div id="tgb-body"><p class="muted" style="margin:0">Caricamento…</p></div></div>
+        </div>
+      </div>
+
+      <div class="cols2 sys-pane" data-pane="backup" hidden>
+        <div class="stack">
+          <div class="panel"><div class="panel-head"><h2>Backup del database</h2></div>
+            <div id="bk-set"></div>
+            <div id="bk-list"></div>
+            <div class="actions-row"><button class="btn" type="button" id="bk-now">Fai un backup ora</button></div></div>
+        </div>
+        <div class="stack">
+          <div class="panel"><div class="panel-head"><h2>Database</h2></div>
+            <dl class="kv" id="sys-db"></dl>
+            <div class="actions-row"><a class="btn" href="/api/db/download" download>Scarica una copia del database</a></div></div>
+        </div>
+      </div>
+
+      <div class="cols2 sys-pane" data-pane="accesso" hidden>
+        <div class="stack">
+          <div class="panel"><div class="panel-head"><h2>Verifica in due passaggi</h2></div>
+            <div id="dev-body"><p class="muted" style="margin:0">Caricamento…</p></div></div>
+        </div>
+        <div class="stack">
+          <div class="panel"><div class="panel-head"><h2>Sessioni</h2></div>
+            <p class="muted small" style="margin:0">«Esci dagli altri dispositivi» chiude subito ogni sessione aperta tranne questa: utile se temi che qualcuno abbia accesso. Anche cambiare la password le chiude tutte.</p>
             <div class="actions-row">
-              <button class="btn primary" type="submit">Salva</button>
-              <button class="btn" type="button" id="sum-send">Invia il riepilogo ora</button>
-              <button class="btn" type="button" id="bk-now">Fai un backup ora</button>
-            </div>
-          </form>
-          <div id="bk-list" class="mt"></div>
-        </div>
-        <div class="panel"><div class="panel-head"><h2>Bot Telegram</h2><span class="sub" id="tgb-sub"></span></div>
-          <div id="tgb-body"><p class="muted" style="margin:0">Caricamento…</p></div></div>
-        <div class="panel"><div class="panel-head"><h2>Accesso e dispositivi</h2><span class="sub" id="dev-sub"></span></div>
-          <div id="dev-body"><p class="muted" style="margin:0">Caricamento…</p></div></div>
-        <div class="panel"><div class="panel-head"><h2>Database</h2></div>
-          <dl class="kv" id="sys-db"></dl>
-          <div class="actions-row"><a class="btn" href="/api/db/download" download>Scarica una copia del database</a></div>
-        </div>
-        <div class="panel"><div class="panel-head"><h2>Alimentazione e sessione</h2></div>
-          <p class="muted" style="margin-top:0">Riavvio e spegnimento chiedono di nuovo la password.</p>
-          <div class="actions-row">
-            <button class="btn" id="btn-reboot" type="button">Riavvia il Raspberry</button>
-            <button class="btn danger" id="btn-shutdown" type="button">Spegni il Raspberry</button>
-            <button class="btn ghost" id="logout2" type="button">Esci dalla dashboard</button>
-          </div>
+              <button class="btn" type="button" id="sess-revoke">Esci dagli altri dispositivi</button>
+              <button class="btn ghost" id="logout2" type="button">Esci dalla dashboard</button>
+            </div></div>
         </div>
       </div>
     </section>
@@ -403,7 +446,7 @@
     <a href="#eventi" data-tab="eventi"><svg class="ic"><use href="#i-bell"/></svg>Eventi</a>
     <a href="#schermo" data-tab="schermo"><svg class="ic"><use href="#i-screen"/></svg>Modalità schermo</a>
   </nav>
-  <div class="actions"><button class="btn" id="more-close" type="button">Chiudi</button></div>
+  <div class="actions"><button class="btn ghost" id="more-logout" type="button">Esci dalla dashboard</button><button class="btn" id="more-close" type="button">Chiudi</button></div>
 </dialog>
 
 <dialog id="dlg-confirm" class="sheet"><form method="dialog">
