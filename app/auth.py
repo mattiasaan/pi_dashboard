@@ -1,7 +1,7 @@
 """Login con password singola, cookie di sessione firmato (HMAC) e limite ai tentativi.
 
-La chiave che firma le sessioni dipende anche dalla password e da un «giro» salvato nel database: cambiare
-DASH_PASSWORD o usare «Esci da tutti gli altri dispositivi» rende subito non valide tutte le sessioni aperte.
+La chiave che firma le sessioni dipende da un «giro» salvato nel database (non dalla password): cambiare
+DASH_PASSWORD o usare «Esci dagli altri dispositivi» apre un giro nuovo e rende subito non valide tutte le sessioni.
 """
 import hashlib
 import hmac
@@ -15,6 +15,7 @@ from . import config, twofa
 
 COOKIE = "pidash_session"
 EPOCH_KEY = "session_epoch"
+PW_KEY = "session_password"         # impronta della password con cui sono state firmate le sessioni
 _secret = b""
 _key: bytes | None = None
 _fails: dict[str, list[float]] = {}
@@ -30,15 +31,28 @@ def init(secret: str) -> None:
     _key = None
 
 
+def _password_changed() -> bool:
+    """La password è diversa da quella dell'ultima volta? Si confronta un'impronta lenta (PBKDF2, con il segreto del Pi
+    come sale) salvata nel database: la password non entra mai nella chiave né nei cookie."""
+    from . import db
+    fp = hashlib.pbkdf2_hmac("sha256", config.PASSWORD.encode(), b"pidash-password|" + _secret, 50_000).hex()
+    old = db.get_setting(PW_KEY, None)
+    if old == fp:
+        return False
+    db.set_setting(PW_KEY, fp)
+    return old is not None                      # la prima volta si salva e basta
+
+
 def _signing_key() -> bytes:
-    """Chiave delle sessioni: segreto del Pi + impronta della password + giro corrente."""
+    """Chiave delle sessioni: segreto del Pi + giro corrente. Il giro cambia con «Esci dagli altri dispositivi»
+    e quando cambia la password, quindi entrambi chiudono subito tutte le sessioni aperte."""
     global _key
     if _key is None:
         from . import db
+        if _password_changed():
+            db.set_setting(EPOCH_KEY, secrets.token_hex(8))
         epoch = str(db.get_setting(EPOCH_KEY, "0"))
-        # impronta lenta (PBKDF2) con il segreto del Pi come sale: dalla chiave non si risale alla password
-        pw = hashlib.pbkdf2_hmac("sha256", config.PASSWORD.encode(), b"pidash-session|" + _secret, 50_000).hex()
-        _key = hmac.new(_secret, f"session|{pw}|{epoch}".encode(), hashlib.sha256).digest()
+        _key = hmac.new(_secret, f"session|{epoch}".encode(), hashlib.sha256).digest()
     return _key
 
 

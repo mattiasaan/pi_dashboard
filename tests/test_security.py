@@ -156,3 +156,16 @@ def test_updates_hide_the_docker_error_text(fresh_db, monkeypatch):
     monkeypatch.setattr(updates, "running_jobs", lambda: [])
     ov = updates.overview()
     assert ov["error"] == updates.DOCKER_DOWN and "segreto" not in str(ov)
+
+
+def test_session_key_does_not_contain_the_password(fresh_db, monkeypatch):
+    monkeypatch.setattr(auth, "_key", None)
+    k1 = auth._signing_key()
+    monkeypatch.setattr(auth, "_key", None)
+    assert auth._signing_key() == k1                         # stessa password: le sessioni restano valide
+    monkeypatch.setattr(config, "PASSWORD", "una-password-nuova-e-lunga")
+    monkeypatch.setattr(auth, "_key", None)
+    k2 = auth._signing_key()
+    assert k2 != k1                                          # password cambiata: giro nuovo, sessioni chiuse
+    assert "una-password-nuova-e-lunga" not in str(fresh_db.get_setting(auth.PW_KEY))
+    monkeypatch.setattr(auth, "_key", None)
